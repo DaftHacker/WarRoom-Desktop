@@ -1,0 +1,11 @@
+# Visual Studio outputs
+.vs/
+**/bin/
+**/obj/
+
+# NuGet restore cache (packages are restored locally from the pinned packages.config)
+**/packages/
+
+# User-specific settings
+*.user
+*.suo
