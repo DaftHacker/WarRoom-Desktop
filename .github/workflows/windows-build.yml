@@ -1,0 +1,41 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.cpp"
+      - "**.h"
+      - "**.vcxproj"
+      - "**.filters"
+      - "**.manifest"
+      - "**.ini"
+      - "**.config"
+      - "*.sln"
+      - ".vsconfig"
+      - ".github/workflows/windows-build.yml"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Release x64
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Set up NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore pinned NuGet packages
+        run: nuget restore WarRoomDesktop.sln -ConfigFile NuGet.Config -NonInteractive
+
+      - name: Build WarRoom Desktop
+        run: msbuild WarRoomDesktop.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal

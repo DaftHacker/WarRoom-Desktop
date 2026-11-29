@@ -7,37 +7,46 @@ The first milestone is intentionally narrow: open a native Windows window and re
 ## Project layout
 
 ```text
-WarRoomDesktop/
+WarRoom-Desktop/
+├─ .github/
+│  └─ workflows/
+│     └─ windows-build.yml
+├─ .vsconfig
+├─ NuGet.Config
 ├─ WarRoomDesktop.sln
 ├─ README.md
 └─ WarRoomDesktop/
    ├─ WarRoomDesktop.vcxproj
-   ├─ packages.config
+   ├─ WarRoomDesktop.vcxproj.filters
    ├─ WarRoomDesktop.ini
+   ├─ packages.config
    └─ src/
       ├─ main.cpp
-      ├─ app.manifest
-      ├─ resource.h
-      └─ WarRoomDesktop.rc
+      └─ app.manifest
 ```
 
 ## Requirements
 
 - Visual Studio 2022
 - **Desktop development with C++** workload
-- Windows 10/11 SDK
+- MSVC **v143** x64/x86 build tools
+- Windows 11 SDK (10.0.26100) or a compatible Windows 10/11 SDK
 - Microsoft Edge WebView2 Runtime (Evergreen)
 
-The WebView2 runtime is separate from the SDK used to compile the application. On supported Windows 11 installations it is commonly already present. If the application cannot initialize WebView2, it displays an error rather than trying to download or update a runtime itself.
+The WebView2 runtime is separate from the SDK used to compile the application. The runtime must be installed on the machine that runs the executable. If WebView2 cannot initialize, the application displays an error instead of attempting to download or update a runtime itself.
+
+The included `.vsconfig` requests the C++ desktop workload, v143 build tools, and Windows 11 SDK. In Visual Studio Installer, use **Import configuration** to apply it to an existing installation if needed.
 
 ## Open and build
 
 1. Open `WarRoomDesktop.sln` in Visual Studio 2022.
 2. Select **x64** and **Debug**.
-3. Right-click the solution and select **Restore NuGet Packages**. The pinned package is restored into the solution-level `packages` folder.
+3. Right-click the solution and select **Restore NuGet Packages**.
 4. Build and run with **F5**.
 
 The project pins `Microsoft.Web.WebView2` to `1.0.4370.26` in `packages.config`. It does not use floating package versions and does not update dependencies during application startup. To update WebView2 later, deliberately change the pinned version and restore packages in Visual Studio.
+
+A GitHub Actions workflow also builds the Release x64 configuration on a Windows runner after pushes and pull requests.
 
 ## Configure the WarRoom address
 
@@ -61,8 +70,9 @@ Included:
 - Configurable local start URL
 - Maximized startup by default
 - Persistent WebView profile under `%LOCALAPPDATA%\\WarRoomDesktop\\WebView2`
-- High-DPI manifest
+- High-DPI manifest and per-monitor DPI resize handling
 - Pinned NuGet dependency
+- Windows CI build
 
 Not included yet:
 - Starting or stopping WarRoom's Python bootstrap
@@ -80,3 +90,4 @@ WebView2 uses the installed Microsoft Edge WebView2 Runtime to render pages. The
 - [Microsoft: WebView2 Win32 getting started](https://learn.microsoft.com/en-us/microsoft-edge/webview2/get-started/win32)
 - [Microsoft: WebView2 runtime distribution](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/evergreen-vs-fixed-version)
 - [Pinned NuGet package](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26)
+- [Microsoft: Visual C++ platform toolsets](https://learn.microsoft.com/en-us/cpp/build/how-to-modify-the-target-framework-and-platform-toolset)

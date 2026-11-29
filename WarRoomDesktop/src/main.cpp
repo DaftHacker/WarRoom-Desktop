@@ -14,7 +14,7 @@ namespace
 {
     constexpr wchar_t kWindowClassName[] = L"WarRoomDesktopWindow";
     constexpr wchar_t kWindowTitle[] = L"WarRoom";
-    constexpr wchar_t kDefaultStartUrl[] = L"http://192.168.0.2:7860";
+    constexpr wchar_t kDefaultStartUrl[] = L"http://127.0.0.1:7860";
     constexpr int kInitialWidth = 1280;
     constexpr int kInitialHeight = 800;
 
@@ -238,6 +238,21 @@ private:
             ResizeWebView();
             return 0;
 
+        case WM_DPICHANGED:
+        {
+            const auto* suggestedBounds = reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(
+                hwnd_,
+                nullptr,
+                suggestedBounds->left,
+                suggestedBounds->top,
+                suggestedBounds->right - suggestedBounds->left,
+                suggestedBounds->bottom - suggestedBounds->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+            ResizeWebView();
+            return 0;
+        }
+
         case WM_CLOSE:
             DestroyWindow(hwnd_);
             return 0;
@@ -294,7 +309,11 @@ private:
 
                                 ConfigureWebView();
                                 ResizeWebView();
-                                webView_->Navigate(startUrl_.c_str());
+                                const HRESULT navigationResult = webView_->Navigate(startUrl_.c_str());
+                                if (FAILED(navigationResult))
+                                {
+                                    HandleWebViewStartupError(navigationResult);
+                                }
                                 return S_OK;
                             }).Get());
 
