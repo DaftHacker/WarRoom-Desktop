@@ -83,6 +83,11 @@
     </Content>
     <None Include="packages.config" />
     <Manifest Include="src\app.manifest" />
+    <ResourceCompile Include="src\warroom.rc">
+      <AdditionalIncludeDirectories>$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <ClInclude Include="src\resource.h" />
+    <Image Include="src\warroom.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

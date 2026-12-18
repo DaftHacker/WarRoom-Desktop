@@ -9,6 +9,8 @@ on:
       - "**.vcxproj"
       - "**.filters"
       - "**.manifest"
+      - "**.rc"
+      - "**.ico"
       - "**.ini"
       - "**.config"
       - "*.sln"

@@ -65,7 +65,7 @@ The URL is configurable because this standalone project does not inspect or modi
 ## Current scope
 
 Included:
-- Native Win32 application window
+- Native Win32 application window with the embedded WarRoom emblem (executable, window, and taskbar icon)
 - Embedded WebView2 control occupying the entire client area
 - Configurable local start URL
 - Maximized startup by default

@@ -20,5 +20,8 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
+    <ClInclude Include="src\resource.h"><Filter>Source Files</Filter></ClInclude>
+    <ResourceCompile Include="src\warroom.rc"><Filter>Source Files</Filter></ResourceCompile>
+    <Image Include="src\warroom.ico"><Filter>Source Files</Filter></Image>
   </ItemGroup>
 </Project>

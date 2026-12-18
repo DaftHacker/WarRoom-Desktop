@@ -4,6 +4,8 @@
 #include <wrl.h>
 #include <WebView2.h>
 
+#include "resource.h"
+
 #include <iterator>
 #include <string>
 
@@ -148,8 +150,18 @@ public:
         windowClass.lpfnWndProc = &WarRoomDesktopApp::WindowProcedure;
         windowClass.hInstance = instance_;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        windowClass.hIconSm = windowClass.hIcon;
+        windowClass.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_WARROOM));
+        if (!windowClass.hIcon)
+        {
+            windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        }
+        windowClass.hIconSm = reinterpret_cast<HICON>(LoadImageW(
+            instance_, MAKEINTRESOURCEW(IDI_WARROOM), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+        if (!windowClass.hIconSm)
+        {
+            windowClass.hIconSm = windowClass.hIcon;
+        }
         windowClass.lpszClassName = kWindowClassName;
 
         if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
