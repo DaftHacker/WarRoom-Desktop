@@ -151,6 +151,8 @@ namespace native_browser
             bool blocked=false;
             bool navigating=false;
             UINT64 navigationId=0;
+            RECT appliedBounds{};
+            bool hasBounds=false,visible=false;
         };
 
     public:
@@ -202,8 +204,12 @@ namespace native_browser
                 const bool visible=shown_ && active_==entry.first && rect.right>rect.left && rect.bottom>rect.top;
                 if(entry.second->controller)
                 {
-                    if(visible) entry.second->controller->put_Bounds(rect);
-                    entry.second->controller->put_IsVisible(visible?TRUE:FALSE);
+                    auto& tab=*entry.second;
+                    if(visible&&(!tab.hasBounds||!EqualRect(&tab.appliedBounds,&rect)))
+                    {
+                        tab.controller->put_Bounds(rect);tab.appliedBounds=rect;tab.hasBounds=true;
+                    }
+                    if(tab.visible!=visible){tab.controller->put_IsVisible(visible?TRUE:FALSE);tab.visible=visible;}
                 }
             }
         }
