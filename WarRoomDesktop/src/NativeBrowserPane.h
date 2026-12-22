@@ -289,7 +289,7 @@ namespace native_browser
                 const wchar_t* script=operation==L"observe"?kObserve:operation==L"search_preview"?kSearch:kRead;
                 active_=token;Resize();
                 tab->pending=id;
-                const HRESULT hr=tab->view->ExecuteScriptAsync(script,
+                const HRESULT hr=tab->view->ExecuteScript(script,
                     Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                     [this,tab,id](HRESULT status,LPCWSTR result)->HRESULT
                     {
