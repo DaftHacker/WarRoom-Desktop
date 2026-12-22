@@ -41,3 +41,58 @@ jobs:
 
       - name: Build WarRoom Desktop
         run: msbuild WarRoomDesktop.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+
+      - name: Package pinned Desktop host
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'bin/x64/Release/WarRoomDesktop.exe'
+          if (!(Test-Path $exe -PathType Leaf)) { throw 'Desktop executable was not produced' }
+          $staging = Join-Path $env:RUNNER_TEMP 'warroom-desktop-package'
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          Copy-Item $exe (Join-Path $staging 'WarRoomDesktop.exe')
+          $digest = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $receipt = [ordered]@{
+            source = $env:GITHUB_SHA
+            webview2 = '1.0.4370.26'
+            files = [ordered]@{ 'WarRoomDesktop.exe' = $digest }
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText((Join-Path $staging 'receipt.json'), $receipt, [System.Text.UTF8Encoding]::new($false))
+          Compress-Archive -Path (Join-Path $staging '*') -DestinationPath "WarRoomDesktop-$env:GITHUB_SHA-win-x64.zip"
+      - name: Save Desktop release package
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-package
+          path: WarRoomDesktop-${{ github.sha }}-win-x64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish commit-pinned Desktop package
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release-package
+      - name: Publish immutable-by-convention release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="desktop-${GITHUB_SHA}"
+          asset="WarRoomDesktop-${GITHUB_SHA}-win-x64.zip"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$asset"; then
+              echo "Pinned release asset already published."
+            else
+              gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WarRoom Desktop ${GITHUB_SHA:0:12}" --notes "Pinned Windows x64 browser host, built from ${GITHUB_SHA}." --latest=false
+          fi
