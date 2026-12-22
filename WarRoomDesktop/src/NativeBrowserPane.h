@@ -1,0 +1,423 @@
+#pragma once
+#include <windows.h>
+#include <wrl.h>
+#include <WebView2.h>
+#include <algorithm>
+#include <cwchar>
+#include <stdexcept>
+#include <utility>
+#include <cwctype>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace native_browser
+{
+    using Microsoft::WRL::Callback;
+    using Microsoft::WRL::ComPtr;
+    inline constexpr wchar_t kPrefix[] = L"WR_NATIVE_BROWSER/1";
+
+    inline std::vector<std::wstring> Split(const std::wstring& text, wchar_t separator)
+    {
+        std::vector<std::wstring> fields;
+        size_t start = 0;
+        while (true)
+        {
+            const auto end = text.find(separator, start);
+            fields.push_back(text.substr(start, end == std::wstring::npos ? end : end - start));
+            if (end == std::wstring::npos) return fields;
+            start = end + 1;
+        }
+    }
+
+    inline std::wstring Origin(std::wstring url)
+    {
+        const auto split = url.find(L"://");
+        if (split == std::wstring::npos) return {};
+        const auto end = url.find_first_of(L"/?#", split + 3);
+        auto origin = url.substr(0, end);
+        std::transform(origin.begin(), origin.end(), origin.begin(),
+            [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        if (origin.find(L'@') != std::wstring::npos || origin.find_first_of(L" \t\r\n\\") != std::wstring::npos ||
+            (origin.rfind(L"https://", 0) != 0 && origin.rfind(L"http://", 0) != 0)) return {};
+        const std::wstring port = origin.rfind(L"https://", 0) == 0 ? L":443" : L":80";
+        if (origin.size() > port.size() && origin.compare(origin.size()-port.size(), port.size(), port) == 0)
+            origin.resize(origin.size()-port.size());
+        return origin.size() > split + 3 ? origin : std::wstring{};
+    }
+
+    inline bool LocalOrigin(const std::wstring& origin)
+    {
+        const auto split = origin.find(L"://");
+        if (split == std::wstring::npos) return false;
+        const auto host = origin.substr(split+3);
+        for (const auto* name : {L"127.0.0.1", L"localhost", L"[::1]"})
+        {
+            const std::wstring value(name);
+            if (host == value || (host.rfind(value + L":", 0) == 0 &&
+                host.size() > value.size()+1 && std::all_of(host.begin()+value.size()+1, host.end(),
+                    [](wchar_t c) { return c >= L'0' && c <= L'9'; }))) return true;
+        }
+        return false;
+    }
+
+    inline bool IsHex(const std::wstring& value, size_t length)
+    {
+        return value.size() == length && std::all_of(value.begin(),value.end(),
+            [](wchar_t c) { return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f'); });
+    }
+
+    inline std::wstring Quote(const std::wstring& text)
+    {
+        std::wstring result=L"\"";
+        for (const wchar_t c : text)
+        {
+            switch(c)
+            {
+            case L'"': result += L"\\\""; break;
+            case L'\\': result += L"\\\\"; break;
+            case L'\n': result += L"\\n"; break;
+            case L'\r': result += L"\\r"; break;
+            case L'\t': result += L"\\t"; break;
+            default: result += c >= 32 ? c : L' '; break;
+            }
+        }
+        return result + L"\"";
+    }
+
+    inline constexpr wchar_t kObserve[] = LR"WRJS((() => {
+  const safe = s => String(s || '').replace(/\s+/g, ' ').trim();
+  if (document.querySelector("input[type='password'],[data-sitekey],iframe[src*='recaptcha'],iframe[src*='hcaptcha']") ||
+      /\/(?:login|signin|sign-in|oauth|sorry)(?:\/|$)/i.test(location.pathname))
+    return {challenge:true};
+  const visible = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+  const root = document.querySelector('main,article,[role="main"]') || document.body;
+  const links = [], seen = new Set();
+  for (const a of document.querySelectorAll('a[href]')) {
+    if (links.length >= 30) break;
+    if (!visible(a)) continue;
+    const label = safe(a.innerText).slice(0,180);
+    if (!label || !a.href || seen.has(a.href) || a.href.length > 2048 || a.download) continue;
+    seen.add(a.href);
+    links.push({label, url:a.href});
+  }
+  return {url:location.href,title:safe(document.title).slice(0,180),
+          text:String(root?.innerText || '').slice(0,6000),links};
+})())WRJS";
+    inline constexpr wchar_t kSearch[] = LR"WRJS((() => {
+  if (location.pathname.startsWith('/sorry') ||
+      document.querySelector("form[action*='/sorry'],[data-sitekey],iframe[src*='recaptcha'],input[type='password']"))
+    return {status:'challenge', results:[]};
+  const seen=new Set(), results=[];
+  for(const h of document.querySelectorAll('a[href] h3')){
+    if(results.length>=5)break;
+    if(!h.getClientRects().length)continue;
+    const a=h.closest('a[href]');
+    let u;
+    try {
+      u=new URL(a.href);
+      if(u.origin==='https://www.google.com'&&u.pathname==='/url')
+        u=new URL(u.searchParams.get('q')||u.searchParams.get('url')||'');
+    } catch {continue;}
+    if(u.protocol!=='https:'||u.username||u.password||u.hostname==='google.com'||u.hostname.endsWith('.google.com'))continue;
+    u.search='';u.hash='';
+    const title=String(h.innerText||'').trim().slice(0,180);
+    if(!title||seen.has(u.href)||u.href.length>1200)continue;
+    const container=a.closest('div.g,div[data-snhf],div[data-hveid]');
+    const snippet=String(container?.querySelector('.VwiC3b,.yXK7lf,[data-sncf]')?.innerText||'').replace(/\s+/g,' ').trim().slice(0,500);
+    seen.add(u.href);results.push({url:u.href,title,snippet});
+  }
+  return {status:results.length?'ok':'empty',results};
+})())WRJS";
+    inline constexpr wchar_t kRead[] = LR"WRJS((() => {
+  if (document.querySelector("input[type='password'],[data-sitekey],iframe[src*='recaptcha']"))
+    return {status:'challenge'};
+  const main=document.querySelector('article,main,[role="main"]');
+  if(!main)return {status:'empty'};
+  const lines=String(main.innerText||'').split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  return {status:lines.length?'ok':'empty',title:String(document.title||'').slice(0,180),text:lines.join('\n').slice(0,6000)};
+})())WRJS";
+
+    class Pane
+    {
+        struct Tab
+        {
+            ComPtr<ICoreWebView2Controller> controller;
+            ComPtr<ICoreWebView2> view;
+            std::wstring pending;
+            std::vector<std::wstring> allowed;
+            bool blocked=false;
+            bool navigating=false;
+            UINT64 navigationId=0;
+        };
+
+    public:
+        void Install(HWND owner, ICoreWebView2* chat, const std::wstring& startUrl,
+                     const std::wstring& profile)
+        {
+            owner_=owner; chat_=chat; startOrigin_=Origin(startUrl); profile_=profile;
+            if (!LocalOrigin(startOrigin_) || !chat_) return;
+            chat_->add_WebMessageReceived(
+                Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT
+                {
+                    LPWSTR source=nullptr, value=nullptr;
+                    if (FAILED(args->get_Source(&source)) || !source) return S_OK;
+                    const bool trusted=Origin(source)==startOrigin_;
+                    CoTaskMemFree(source);
+                    if (!trusted || closed_ || FAILED(args->TryGetWebMessageAsString(&value)) || !value) return S_OK;
+                    const std::wstring message(value);
+                    CoTaskMemFree(value);
+                    if (message.size()<=4096) Handle(message);
+                    return S_OK;
+                }).Get(), &messageToken_);
+            installed_=true;
+        }
+
+        void Shutdown()
+        {
+            closed_=true;
+            if (chat_ && installed_) chat_->remove_WebMessageReceived(messageToken_);
+            for(auto& entry: tabs_)
+                if (entry.second->controller) entry.second->controller->Close();
+            tabs_.clear();
+            environment_.Reset();
+            chat_.Reset();
+        }
+
+        void Resize()
+        {
+            if (!owner_ || closed_) return;
+            RECT client{};
+            GetClientRect(owner_, &client);
+            RECT rect{
+                std::clamp(bounds_.left,client.left,client.right),
+                std::clamp(bounds_.top,client.top,client.bottom),
+                std::clamp(bounds_.right,client.left,client.right),
+                std::clamp(bounds_.bottom,client.top,client.bottom)};
+            for(auto& entry: tabs_)
+            {
+                const bool visible=shown_ && active_==entry.first && rect.right>rect.left && rect.bottom>rect.top;
+                if(entry.second->controller)
+                {
+                    if(visible) entry.second->controller->put_Bounds(rect);
+                    entry.second->controller->put_IsVisible(visible?TRUE:FALSE);
+                }
+            }
+        }
+
+    private:
+        void Send(const std::wstring& message)
+        {
+            if(chat_&&!closed_) chat_->PostWebMessageAsString(message.c_str());
+        }
+        void Reply(const std::wstring& id, bool ok, const std::wstring& json)
+        {
+            Send(std::wstring(kPrefix)+L"\treply\t"+id+(ok?L"\tok\t":L"\terror\t")+json);
+        }
+        void Error(const std::wstring& id,const wchar_t* message){ Reply(id,false,Quote(message)); }
+        static std::wstring Source(ICoreWebView2* view)
+        {
+            LPWSTR value=nullptr;
+            if (!view || FAILED(view->get_Source(&value)) || !value) return {};
+            std::wstring result(value); CoTaskMemFree(value); return result;
+        }
+        static std::wstring Title(ICoreWebView2* view)
+        {
+            LPWSTR value=nullptr;
+            if (!view || FAILED(view->get_DocumentTitle(&value)) || !value) return {};
+            std::wstring result(value); CoTaskMemFree(value); return result;
+        }
+        void Handle(const std::wstring& message)
+        {
+            const auto fields=Split(message,L'\t');
+            if(fields.size()<2||fields[0]!=kPrefix) return;
+            if(fields[1]==L"ping"&&fields.size()==2){Send(std::wstring(kPrefix)+L"\tready"); return;}
+            if(fields[1]==L"hide"&&fields.size()==2){shown_=false;Resize();return;}
+            if(fields[1]==L"bounds"&&fields.size()==6)
+            {
+                try
+                {
+                    const auto parse=[](const std::wstring& value) {
+                        if(value.empty()||value.size()>6||!std::all_of(value.begin(),value.end(),
+                            [](wchar_t c){return c>=L'0'&&c<=L'9';})) throw std::invalid_argument("bounds");
+                        return std::stoi(value);
+                    };
+                    const int x=parse(fields[2]),y=parse(fields[3]),w=parse(fields[4]),h=parse(fields[5]);
+                    bounds_={x,y,x+w,y+h};shown_=w>0&&h>0;Resize();
+                }
+                catch(const std::exception&) {}
+                return;
+            }
+            if(fields.size()!=7||fields[1]!=L"cmd"||!IsHex(fields[2],32)||!IsHex(fields[4],24)) return;
+            const auto& id=fields[2];const auto& operation=fields[3];const auto& token=fields[4];
+            const auto& url=fields[5];
+            auto allowed=fields[6].empty()?std::vector<std::wstring>{}:Split(fields[6],L'|');
+            if(url.size()>2048||allowed.size()>4||std::any_of(allowed.begin(),allowed.end(),
+                [](const std::wstring& value){return Origin(value)!=value;})){Error(id,L"Invalid native browser scope.");return;}
+            if(operation==L"new")
+            {
+                if(tabs_.count(token)||tabs_.size()>=48||creating_){Error(id,L"Native browser tab cannot be created.");return;}
+                CreateTab(id,token);return;
+            }
+            const auto found=tabs_.find(token);
+            if(found==tabs_.end()){Error(id,L"Native tab is no longer available.");return;}
+            auto tab=found->second;
+            if(!tab->view){Error(id,L"Native browser tab is unavailable.");return;}
+            if(operation==L"status")
+            {
+                Reply(id,true,L"{\"url\":"+Quote(Source(tab->view.Get()))+L",\"title\":"+Quote(Title(tab->view.Get()))+L"}");
+            }
+            else if(operation==L"select"){active_=token;Resize();Reply(id,true,L"{}");}
+            else if(operation==L"close")
+            {
+                tab->controller->Close();tabs_.erase(found);
+                if(active_==token)active_=tabs_.empty()?L"":tabs_.begin()->first;
+                Resize();Reply(id,true,L"{}");
+            }
+            else if(!tab->pending.empty()){Error(id,L"Native browser tab is busy; inspect its status before retrying.");}
+            else if(operation==L"observe"||operation==L"search_preview"||operation==L"read_preview")
+            {
+                const wchar_t* script=operation==L"observe"?kObserve:operation==L"search_preview"?kSearch:kRead;
+                active_=token;Resize();
+                tab->pending=id;
+                const HRESULT hr=tab->view->ExecuteScriptAsync(script,
+                    Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                    [this,tab,id](HRESULT status,LPCWSTR result)->HRESULT
+                    {
+                        if(tab->pending!=id)return S_OK;
+                        tab->pending.clear();
+                        if(FAILED(status)||!result||wcslen(result)>100000)Error(id,L"Semantic browser observation failed.");
+                        else Reply(id,true,L"{\"value\":"+std::wstring(result)+L"}");
+                        return S_OK;
+                    }).Get());
+                if(FAILED(hr)){tab->pending.clear();Error(id,L"Could not inspect native browser page.");}
+            }
+            else if(operation==L"navigate"||operation==L"reload"||operation==L"back"||operation==L"forward")
+            {
+                if(operation==L"navigate"&&Origin(url).empty()){Error(id,L"Only HTTP/S navigation is supported.");return;}
+                active_=token;Resize();
+                tab->pending=id;tab->allowed=std::move(allowed);tab->blocked=false;tab->navigating=true;tab->navigationId=0;
+                HRESULT status=S_OK;
+                if(operation==L"navigate")status=tab->view->Navigate(url.c_str());
+                else if(operation==L"reload")status=tab->view->Reload();
+                else
+                {
+                    BOOL can=FALSE;
+                    if(operation==L"back"){tab->view->get_CanGoBack(&can);if(can)status=tab->view->GoBack();}
+                    else {tab->view->get_CanGoForward(&can);if(can)status=tab->view->GoForward();}
+                    if(!can){tab->pending.clear();tab->allowed.clear();tab->navigating=false;Reply(id,true,L"{\"ok\":true,\"status\":200}");return;}
+                }
+                if(FAILED(status)){tab->pending.clear();tab->allowed.clear();tab->navigating=false;Error(id,L"Native browser navigation failed.");}
+            }
+            else Error(id,L"Unsupported native browser operation.");
+        }
+
+        void CreateTab(const std::wstring& id,const std::wstring& token)
+        {
+            creating_=true;
+            if(environment_){CreateController(id,token);return;}
+            const HRESULT hr=CreateCoreWebView2EnvironmentWithOptions(nullptr,profile_.c_str(),nullptr,
+                Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                [this,id,token](HRESULT result,ICoreWebView2Environment* env)->HRESULT
+                {
+                    if(closed_)return S_OK;
+                    if(FAILED(result)||!env){creating_=false;Error(id,L"Native browser runtime initialization failed.");return S_OK;}
+                    environment_=env;CreateController(id,token);return S_OK;
+                }).Get());
+            if(FAILED(hr)){creating_=false;Error(id,L"Could not create native browser environment.");}
+        }
+        void CreateController(const std::wstring& id,const std::wstring& token)
+        {
+            const HRESULT hr=environment_->CreateCoreWebView2Controller(owner_,
+                Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this,id,token](HRESULT result,ICoreWebView2Controller* controller)->HRESULT
+                {
+                    if(closed_)return S_OK;
+                    creating_=false;
+                    if(FAILED(result)||!controller){Error(id,L"Native browser tab initialization failed.");return S_OK;}
+                    auto tab=std::make_shared<Tab>();tab->controller=controller;
+                    controller->put_IsVisible(FALSE);
+                    if(FAILED(controller->get_CoreWebView2(&tab->view))||!tab->view)
+                    {controller->Close();Error(id,L"Native browser tab unavailable.");return S_OK;}
+                    Configure(tab);
+                    tabs_.emplace(token,tab);active_=token;Resize();
+                    Reply(id,true,L"{}");return S_OK;
+                }).Get());
+            if(FAILED(hr)){creating_=false;Error(id,L"Could not create native browser tab.");}
+        }
+
+        void Configure(const std::shared_ptr<Tab>& tab)
+        {
+            ComPtr<ICoreWebView2Settings> settings;
+            if(SUCCEEDED(tab->view->get_Settings(&settings))&&settings)
+            {
+                // Origins in the actual browser never get the privileged chat bridge.
+                settings->put_IsWebMessageEnabled(FALSE);
+                settings->put_AreHostObjectsAllowed(FALSE);
+                settings->put_AreDevToolsEnabled(FALSE);
+                settings->put_IsStatusBarEnabled(TRUE);
+            }
+            std::weak_ptr<Tab> weak=tab;
+            EventRegistrationToken registration{};
+            ComPtr<ICoreWebView2_4> downloadEvents;
+            if(SUCCEEDED(tab->view.As(&downloadEvents))&&downloadEvents)
+                downloadEvents->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>(
+                    [](ICoreWebView2*,ICoreWebView2DownloadStartingEventArgs* args)->HRESULT
+                    { args->put_Cancel(TRUE); return S_OK; }).Get(),&registration);
+            tab->view->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                [this,weak](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT
+                {
+                    auto t=weak.lock();if(!t||closed_)return S_OK;
+                    LPWSTR raw=nullptr;args->get_Uri(&raw);
+                    std::wstring uri=raw?raw:L"";if(raw)CoTaskMemFree(raw);
+                    const auto origin=Origin(uri);
+                    if(t->navigating){UINT64 navigationId=0;args->get_NavigationId(&navigationId);if(!t->navigationId)t->navigationId=navigationId;}
+                    if((origin.empty()&&uri!=L"about:blank")||(!t->allowed.empty()&&
+                       std::find(t->allowed.begin(),t->allowed.end(),origin)==t->allowed.end()))
+                    {
+                        args->put_Cancel(TRUE);t->blocked=true;
+                    }
+                    return S_OK;
+                }).Get(),&registration);
+            tab->view->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [this,weak](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT
+                {
+                    auto t=weak.lock();if(!t||closed_||t->pending.empty()||!t->navigating)return S_OK;
+                    UINT64 navigationId=0;args->get_NavigationId(&navigationId);if(!t->navigationId||t->navigationId!=navigationId)return S_OK;
+                    const auto id=t->pending;t->pending.clear();t->allowed.clear();t->navigating=false;
+                    BOOL success=FALSE;args->get_IsSuccess(&success);
+                    int code=0;
+                    ComPtr<ICoreWebView2NavigationCompletedEventArgs2> extended;
+                    if(SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(extended.GetAddressOf()))))
+                        extended->get_HttpStatusCode(&code);
+                    Reply(id,true,L"{\"ok\":"+std::wstring(success?L"true":L"false")+
+                        L",\"blocked\":"+std::wstring(t->blocked?L"true":L"false")+
+                        L",\"status\":"+std::to_wstring(code)+L"}");
+                    return S_OK;
+                }).Get(),&registration);
+            tab->view->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                [weak](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args)->HRESULT
+                {
+                    args->put_Handled(TRUE);auto t=weak.lock();if(!t||!t->pending.empty())return S_OK;
+                    BOOL initiated=FALSE;args->get_IsUserInitiated(&initiated);
+                    if(!initiated)return S_OK;
+                    LPWSTR raw=nullptr;args->get_Uri(&raw);
+                    const std::wstring uri=raw?raw:L"";if(raw)CoTaskMemFree(raw);
+                    if(!Origin(uri).empty())t->view->Navigate(uri.c_str());
+                    return S_OK;
+                }).Get(),&registration);
+        }
+
+        HWND owner_=nullptr;
+        ComPtr<ICoreWebView2> chat_;
+        ComPtr<ICoreWebView2Environment> environment_;
+        EventRegistrationToken messageToken_{};
+        bool installed_=false,closed_=false,creating_=false,shown_=false;
+        RECT bounds_{};
+        std::wstring startOrigin_,profile_,active_;
+        std::map<std::wstring,std::shared_ptr<Tab>> tabs_;
+    };
+}

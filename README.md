@@ -2,7 +2,7 @@
 
 A small native Windows C++ host for the existing WarRoom web interface.
 
-The first milestone is intentionally narrow: open a native Windows window and render the configured WarRoom page edge-to-edge using Microsoft Edge WebView2. It does not recreate the frontend, run a second backend, or start llama.cpp independently.
+The host renders the configured WarRoom page with Microsoft Edge WebView2 and provides a real, separate WebView2 browsing surface inside that same Windows application. It does not recreate the frontend, run a second backend, or start llama.cpp independently.
 
 ## Project layout
 
@@ -66,7 +66,7 @@ The URL is configurable because this standalone project does not inspect or modi
 
 Included:
 - Native Win32 application window with the embedded WarRoom emblem (executable, window, and taskbar icon)
-- Embedded WebView2 control occupying the entire client area
+- Embedded WebView2 chat control, plus a second native browsing controller positioned inside the WarRoom browser pane
 - Configurable local start URL
 - Maximized startup by default
 - Persistent WebView profile under `%LOCALAPPDATA%\\WarRoomDesktop\\WebView2`
@@ -91,3 +91,29 @@ WebView2 uses the installed Microsoft Edge WebView2 Runtime to render pages. The
 - [Microsoft: WebView2 runtime distribution](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/evergreen-vs-fixed-version)
 - [Pinned NuGet package](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4370.26)
 - [Microsoft: Visual C++ platform toolsets](https://learn.microsoft.com/en-us/cpp/build/how-to-modify-the-target-framework-and-platform-toolset)
+
+
+## Native embedded browser
+
+Pull the matching WarRoom main update and run its local backend. Start this
+desktop app, then use the Browser sidebar toggle in the WarRoom chat UI. The
+browser appears inside the app as a real native WebView2 viewport; it does not
+render screenshots and it does not open a separate visible Chromium window.
+WarRoom owns the themed tab/address/navigation controls and positions the
+native controller exactly inside the right half of the chat area.
+
+The desktop host uses a separate persistent `ManagedBrowser` WebView2 user
+data folder for browser tabs, distinct from the chat UI. The local WarRoom
+frontend relays fixed server commands via WebView2 messages, only from the
+configured loopback origin. Site pages have host objects and WebMessage access
+disabled. The host runs fixed semantic observers for Browser Use and public
+research, verifies navigation within approved origins, and suppresses
+separate pop-up windows. Ordinary browser user clicks, scrolling and text
+entry are handled by WebView2 directly. Target-blank user links currently
+reuse the active tab; manual new tabs work from the browser tab strip.
+
+**Validation:** build both projects using the existing Release x64 configuration.
+The Python portable tests verify the relay and tool adapter with a simulated
+desktop host; the actual Windows compositor, navigation, tabs, and WebView2 UI
+still require a desktop run. Do not import or enter real account credentials
+until the separate profile/account permission workflow is verified.

@@ -5,6 +5,7 @@
 #include <WebView2.h>
 
 #include "resource.h"
+#include "NativeBrowserPane.h"
 
 #include <iterator>
 #include <string>
@@ -75,7 +76,7 @@ namespace
         return GetPrivateProfileIntW(L"WarRoom", L"StartMaximized", 1, iniPath.c_str()) != 0;
     }
 
-    std::wstring GetWebViewUserDataDirectory()
+    std::wstring GetWebViewUserDataDirectory(const wchar_t* profile = L"WebView2")
     {
         PWSTR localAppData = nullptr;
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &localAppData)) && localAppData)
@@ -83,7 +84,7 @@ namespace
             std::wstring directory(localAppData);
             CoTaskMemFree(localAppData);
             directory = JoinPath(directory, L"WarRoomDesktop");
-            directory = JoinPath(directory, L"WebView2");
+            directory = JoinPath(directory, profile);
             SHCreateDirectoryExW(nullptr, directory.c_str(), nullptr);
             return directory;
         }
@@ -92,7 +93,7 @@ namespace
         {
             CoTaskMemFree(localAppData);
         }
-        return JoinPath(GetExecutableDirectory(), L"WebView2UserData");
+        return JoinPath(GetExecutableDirectory(), profile);
     }
 
     void ShowError(HWND owner, const wchar_t* message, const wchar_t* title = L"WarRoom Desktop")
@@ -205,6 +206,7 @@ public:
             DispatchMessageW(&message);
         }
 
+        browserPane_.Shutdown();
         webView_.Reset();
         webViewController_.Reset();
         webViewEnvironment_.Reset();
@@ -270,6 +272,7 @@ private:
             return 0;
 
         case WM_DESTROY:
+            browserPane_.Shutdown();
             if (webViewController_)
             {
                 webViewController_->Close();
@@ -320,6 +323,7 @@ private:
                                 }
 
                                 ConfigureWebView();
+                                browserPane_.Install(hwnd_, webView_.Get(), startUrl_, GetWebViewUserDataDirectory(L"ManagedBrowser"));
                                 ResizeWebView();
                                 const HRESULT navigationResult = webView_->Navigate(startUrl_.c_str());
                                 if (FAILED(navigationResult))
@@ -377,6 +381,7 @@ private:
         {
             webViewController_->put_Bounds(bounds);
         }
+        browserPane_.Resize();
     }
 
     void HandleWebViewStartupError(HRESULT result)
@@ -402,6 +407,7 @@ private:
     bool startupErrorShown_ = false;
     std::wstring executableDirectory_;
     std::wstring startUrl_;
+    native_browser::Pane browserPane_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;
     ComPtr<ICoreWebView2Controller> webViewController_;
     ComPtr<ICoreWebView2> webView_;
