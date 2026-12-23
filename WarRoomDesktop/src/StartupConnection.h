@@ -72,6 +72,7 @@ namespace startup_connection
     // No remote resources, host objects, navigation or arbitrary messages are needed.
     inline std::wstring Page(State state)
     {
+        // Separate runtime appends avoid MSVC's per-literal size limit (C2026).
         std::wstring html=LR"wrhtml(<!doctype html>
 <html lang="en" data-warroom-theme="classic"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -137,7 +138,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 }
 .connection-overlay[data-state="disconnected"] .connection-state{color:#ff9cac;border-color:rgba(255,113,140,.35)}
 @keyframes connection-spin{to{transform:rotate(360deg)}}
-@keyframes warroom-ui-entry-pop{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+)wrhtml";
+        html+= LR"wrhtml(@keyframes warroom-ui-entry-pop{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
 .connection-overlay[data-state="disconnected"] .connection-card{animation:warroom-ui-entry-pop .2s cubic-bezier(.2,.75,.25,1) both}
 @supports (mask-image:radial-gradient(#000,transparent)) and (background:conic-gradient(red,blue)){
   html[data-warroom-theme] .connection-overlay .connection-spinner{
@@ -176,7 +178,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 #desktop-window-chrome[data-window-state="maximized"] .desktop-restore-glyph{display:block}
 html[data-warroom-desktop-chrome] .connection-overlay{top:var(--desktop-chrome-height)!important}
 </style></head><body>
-<header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
+)wrhtml";
+        html+= LR"wrhtml(<header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
   <span class="desktop-chrome-spacer" aria-hidden="true"></span>
   <div class="desktop-window-buttons">
     <button id="desktop-window-minimize" data-chrome="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12"/></svg></button>
