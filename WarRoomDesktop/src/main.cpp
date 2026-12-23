@@ -1036,7 +1036,7 @@ private:
                     if(chromeNavigation_&&id==chromeNavigation_)
                     {
                         chromeNavigation_=0;chromeDocumentLoaded_=success&&chromeRegionsForNavigation_;
-                        if(chromeOfflineNavigation_&&!success&&offlineResourceReady_&&waitingForBackend_)
+                        if(chromeOfflineNavigation_&&!success&&offlineResourceReady_&&waitingForBackend_&&waitingPageShown_)
                         {
                             // A genuine interception/navigation failure must
                             // still leave an operable native fallback screen.
@@ -1048,7 +1048,7 @@ private:
                         }
                         // A completed offline document may negotiate chrome;
                         // keep the native spinner/caption until it is ready.
-                        if(success&&chromeOfflineNavigation_)CompleteStartupDocument();
+                        if(success&&chromeOfflineNavigation_&&OfflineSource(CurrentChatSource()))CompleteStartupDocument();
                         if(chromeDocumentLoaded_&&!chromePendingProbe_.empty())OfferHtmlChrome(chromePendingProbe_);
                         else if(offlineResourceReady_&&OfflineSource(CurrentChatSource()))
                             OfferHtmlChrome(offlineUrl_);
@@ -1056,19 +1056,41 @@ private:
                     }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
                     webUiNavigation_=0;
-                    if(success){waitingForBackend_=false;waitingPageShown_=false;CompleteStartupDocument();return S_OK;}
+                    if(success){waitingForBackend_=false;waitingPageShown_=false;reconnectPolicy_.NavigationSucceeded();CompleteStartupDocument();return S_OK;}
                     COREWEBVIEW2_WEB_ERROR_STATUS error{};
                     args->get_WebErrorStatus(&error);
                     if(error==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;
-                    waitingForBackend_=true;waitingPageShown_=false;nextProbe_=GetTickCount64()+1500;
-                    ShowWaitingPage(startup_connection::State::Offline);
+                    HandleLocalNavigationFailure();
                     return S_OK;
                 }).Get(),&registration);
+    }
+
+    void ClearWaitingDocument()
+    {
+        waitingPageShown_=false;
+        offlineUrl_.clear();offlineHtml_.clear();offlineResponseServed_=false;
+        if(chromeOfflineNavigation_)
+        {
+            // Ignore late callbacks from a hidden, superseded offline page.
+            chromeNavigation_=0;chromeOfflineNavigation_=false;
+            chromePendingProbe_.clear();chromeOfferSource_.clear();
+            chromeDocumentLoaded_=false;chromeRegionsForNavigation_=false;
+        }
+    }
+
+    void ShowNativeWaitingSpinner()
+    {
+        // Do not navigate through a redundant intermediate HTML loader.
+        // Hide the old offline page and keep the native spinner/caption.
+        SetStartupPlaceholder(true);
+        ClearWaitingDocument();
+        SetHtmlChromeActive(false);
     }
 
     void ShowWaitingPage(startup_connection::State state)
     {
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
+        ClearWaitingDocument();
         waitingState_=state;waitingPageShown_=true;
         titleBar_.DefaultTheme();SyncDwmColors();
         SetStartupPlaceholder(true);
@@ -1091,17 +1113,38 @@ private:
     {
         if(!webView_)return;
         SetStartupPlaceholder(true);
+        ClearWaitingDocument();
         waitingForBackend_=false;
-        waitingPageShown_=false;
-        offlineUrl_.clear();offlineHtml_.clear();offlineResponseServed_=false;
         if(localBackend_)SetChromeRegions(true);
         if(FAILED(webView_->Navigate(startUrl_.c_str())))
         {
-            if(localBackend_){
-                waitingForBackend_=true;nextProbe_=GetTickCount64()+1500;
-                ShowWaitingPage(startup_connection::State::Offline);
-            }else HandleWebViewStartupError(E_FAIL);
+            if(localBackend_)HandleLocalNavigationFailure();
+            else HandleWebViewStartupError(E_FAIL);
         }
+    }
+
+    void ApplyReconnectAction(startup_connection::Action action)
+    {
+        using startup_connection::Action;
+        switch(action)
+        {
+            case Action::ShowSpinner:ShowNativeWaitingSpinner();break;
+            case Action::ShowOffline:ShowWaitingPage(startup_connection::State::Offline);break;
+            case Action::ShowPageUnavailable:ShowWaitingPage(startup_connection::State::PageUnavailable);break;
+            case Action::OpenWebUi:OpenWebUi();break;
+        }
+    }
+
+    void HandleLocalNavigationFailure()
+    {
+        waitingForBackend_=true;
+        webUiNavigation_=0;
+        // The first page failure is transient; only repeated failures
+        // get a distinct page-load error card, not a false server outage.
+        const auto action=reconnectPolicy_.NavigationFailed();
+        nextProbe_=GetTickCount64()+reconnectPolicy_.DelayMs();
+        ClearWaitingDocument();
+        ApplyReconnectAction(action);
     }
 
     void TickConnection()
@@ -1112,16 +1155,19 @@ private:
             if(probe_.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
             auto state=startup_connection::State::Offline;
             try{state=probe_.get();}catch(...){}
-            if(state==startup_connection::State::Ready){OpenWebUi();return;}
-            // A reachable server still initializing is a healthy startup,
-            // not a disconnect. Keep the spinner until the actual UI is ready.
-            if(state==startup_connection::State::Starting&&!waitingPageShown_)SetStartupPlaceholder(true);
-            else ShowWaitingPage(state);
-            nextProbe_=GetTickCount64()+1500;
+            const auto action=reconnectPolicy_.Observe(state);
+            nextProbe_=GetTickCount64()+reconnectPolicy_.DelayMs();
+            ApplyReconnectAction(action);
+            return;
         }
         if(GetTickCount64()<nextProbe_)return;
         try{probe_=std::async(std::launch::async,[url=startUrl_]{return startup_connection::Probe(url);});}
-        catch(...){ShowWaitingPage(startup_connection::State::Offline);nextProbe_=GetTickCount64()+1500;}
+        catch(...)
+        {
+            const auto action=reconnectPolicy_.Observe(startup_connection::State::Offline);
+            nextProbe_=GetTickCount64()+reconnectPolicy_.DelayMs();
+            ApplyReconnectAction(action);
+        }
     }
 
     bool FitFullscreenMonitor(HMONITOR monitor)
@@ -1355,6 +1401,7 @@ private:
     UINT64 chromeNavigation_=0;
     std::wstring chromePendingProbe_,chromeOfferSource_;
     startup_connection::State waitingState_=startup_connection::State::Offline;
+    startup_connection::ReconnectPolicy reconnectPolicy_;
     std::future<startup_connection::State> probe_;
     ULONGLONG nextProbe_=0;
     UINT64 webUiNavigation_=0;

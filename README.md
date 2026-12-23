@@ -66,20 +66,36 @@ The URL is configurable because this standalone project does not inspect or modi
 
 For loopback URLs the desktop checks WarRoom's existing `/api/health` endpoint
 in a background worker. Ready or degraded startup opens the actual configured
-WarRoom WebUI directly. While the server is unavailable or still initializing,
-an in-memory HTML page mirrors the WebUI's connection overlay, including its
-spinner, disconnected copy and startup/loading state. It retries automatically,
-waiting 1.5 seconds after each completed health check. No manual retry button
-is necessary. The offline document has no external resources and
-cannot use the privileged native browser bridge. It cannot launch or install
-the backend.
+WarRoom WebUI directly. The initial offline screen uses a host-owned in-memory
+HTML page mirroring the WebUI's disconnected card. Once a health check reports
+healthy startup, the existing native spinner remains visible until the actual
+WebUI is ready; no intermediate HTML loading page is navigated. After any
+healthy check, two consecutive failed health probes are required to show the
+disconnected card again. A successful health result resets that count.
+Checks retry automatically, normally 1.5 seconds after each completed check.
+No manual retry button is necessary. The offline document has no external
+resources and cannot use the privileged native browser bridge. It cannot
+launch or install the backend.
 
 Once the WebUI is loaded, its own presence-event reconnect and workspace
 recovery remain authoritative. The desktop does not refresh a live chat during
 a temporary outage. If initial navigation or a top-level local reload fails,
-the offline startup screen resumes its readiness checks. For non-loopback
+the native spinner resumes health checks. Repeated page-load failures while
+health is ready show a distinct page-load error card and retry after 6 seconds,
+then at most every 12 seconds. Genuine offline health responses still use the
+disconnected card. A successful WebUI load resets the retry policy. For non-loopback
 URLs the app retains ordinary WebView2 navigation without the native bridge or
 loopback startup probe.
+
+The portable startup policy regression test is independent of WebView2 and
+Bootstrap. Compile and run it from the repository root with a C++17 compiler:
+
+```text
+c++ -std=c++17 tests/startup_reconnect_policy_test.cpp -o startup_policy_test
+./startup_policy_test
+```
+
+The six policy scenarios also run as compile-time assertions.
 
 ## Current scope
 

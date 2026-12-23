@@ -4,13 +4,12 @@
 #include <string>
 #include <regex>
 #include "NativeBrowserPane.h"
+#include "StartupReconnectPolicy.h"
 
 #pragma comment(lib, "winhttp.lib")
 
 namespace startup_connection
 {
-    enum class State { Offline, Starting, Ready };
-
     struct Handle
     {
         HINTERNET value=nullptr;
@@ -237,10 +236,13 @@ button{font:inherit;color:inherit;cursor:pointer}
             const auto at=html.find(from);if(at!=std::wstring::npos)html.replace(at,wcslen(from),to);
         };
         const bool starting=state==State::Starting;
+        const bool pageUnavailable=state==State::PageUnavailable;
         replace(L"WR_STATE",starting?L"loading":L"disconnected");
-        replace(L"WR_TITLE",starting?L"Starting WarRoom":L"Disconnected - waiting for server...");
-        replace(L"WR_DETAIL",starting?L"Connecting to the local server and loading your workspace\u2026":L"The connection to the WarRoom server was lost.\nReconnecting automatically\u2026");
-        replace(L"WR_LABEL",starting?L"LOADING":L"OFFLINE");
+        replace(L"WR_TITLE",starting?L"Starting WarRoom":pageUnavailable?L"WarRoom page could not load":L"Disconnected - waiting for server...");
+        replace(L"WR_DETAIL",starting?L"Connecting to the local server and loading your workspace\u2026":pageUnavailable?
+            L"The local server responded, but the WarRoom page did not load.\nRetrying automatically\u2026":
+            L"The connection to the WarRoom server was lost.\nReconnecting automatically\u2026");
+        replace(L"WR_LABEL",starting?L"LOADING":pageUnavailable?L"RETRYING":L"OFFLINE");
         return html;
     }
 }

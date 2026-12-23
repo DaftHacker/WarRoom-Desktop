@@ -89,6 +89,7 @@
     <ClInclude Include="src\resource.h" />
     <ClInclude Include="src\NativeBrowserPane.h" />
     <ClInclude Include="src\StartupConnection.h" />
+    <ClInclude Include="src\StartupReconnectPolicy.h" />
     <ClInclude Include="src\NativeTitleBar.h" />
     <ClInclude Include="src\NativeResizeZones.h" />
     <Image Include="src\warroom.ico" />
