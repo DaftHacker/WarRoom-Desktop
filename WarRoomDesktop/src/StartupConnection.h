@@ -214,7 +214,11 @@ button{font:inherit;color:inherit;cursor:pointer}
     if(fields.length===2&&fields[1]==="available"){
       header.hidden=false;
       document.documentElement.setAttribute("data-warroom-desktop-chrome","");
-      requestAnimationFrame(()=>requestAnimationFrame(()=>send("ready")));
+      // The native host deliberately keeps WebView2 hidden during startup.
+      // RAF may stop until it is visible; force a real layout measurement
+      // and let the existing probe retry if the header has no geometry yet.
+      const rect=header.getBoundingClientRect();
+      if(rect.width>0&&rect.height>0)send("ready");
     }else if(fields.length===3&&fields[1]==="state"&&(fields[2]==="normal"||fields[2]==="maximized")){
       acknowledged=true;clearInterval(probe);
       const maximized=fields[2]==="maximized",button=document.getElementById("desktop-window-maximize");

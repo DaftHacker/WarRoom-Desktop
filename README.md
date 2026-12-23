@@ -129,7 +129,11 @@ uses continuous angular and radial sampling to match the WebUI's 84% conic
 gradient trail with a small gap, cyan/violet color, and soft glow. A single
 opaque offscreen blit per frame avoids intermediate background erases and
 overlapping stroke segments. The visible native window controls remain
-usable throughout. A healthy backend that is still starting
+usable throughout. Startup retains the native spinner and controls until
+the trusted HTML header reports valid layout; ordinary navigation completion
+does not release the placeholder. Older pages without the handshake retain
+functional native caption controls after a two-second post-load fallback.
+The full-bleed caption geometry remains the same across that transition. A healthy backend that is still starting
 keeps a spinner-only screen; an unavailable backend displays the reconnect
 card. The offline overlay scrim covers the entire window behind the
 transparent controls (padding keeps the card below the title strip).

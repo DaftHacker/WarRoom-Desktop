@@ -462,7 +462,7 @@ private:
             break;
 
         case WM_TIMER:
-            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();
+            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();
                 if(placementDirty_&&GetTickCount64()>=placementSaveAt_)SavePlacement();return 0;}
             if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(hwnd_,&area,FALSE);}return 0;}
             break;
@@ -765,14 +765,52 @@ private:
 
     void SetStartupPlaceholder(bool active)
     {
+        startupRevealDeadline_=0;startupRevealSource_.clear();
         if(startupPlaceholder_==active)return;
         startupPlaceholder_=active;
-        if(active)SetTimer(hwnd_,2,16,nullptr);else KillTimer(hwnd_,2);
-        if(webViewController_)webViewController_->put_IsVisible(active?FALSE:TRUE);
-        if(!fullscreen_)titleBar_.SetVisible(active||!htmlChromeReady_);
-        ResizeWebView();
+        if(active)
+        {
+            SetTimer(hwnd_,2,16,nullptr);
+            if(webViewController_)webViewController_->put_IsVisible(FALSE);
+            if(!fullscreen_)titleBar_.SetVisible(true);
+            ResizeWebView();
+        }
+        else
+        {
+            // Both native and HTML chrome already have the same full-bleed
+            // geometry. Set the final content bounds while still hidden,
+            // expose the loaded document, then release its native controls.
+            ResizeWebView();
+            if(webViewController_)webViewController_->put_IsVisible(TRUE);
+            if(!fullscreen_)titleBar_.SetVisible(!htmlChromeReady_);
+            KillTimer(hwnd_,2);
+        }
         InvalidateRect(hwnd_,nullptr,FALSE);
         if(active)UpdateWindow(hwnd_);
+    }
+
+    void CompleteStartupDocument()
+    {
+        if(!startupPlaceholder_)return;
+        const auto source=CurrentChatSource();
+        if(htmlChromeReady_||!chromeRegionsEnabled_||!chromeRegionsForNavigation_||
+           (OfflineSource(source)&&!offlineResourceReady_))
+        {
+            SetStartupPlaceholder(false);return;
+        }
+        // A successful navigation alone is not a caption-ready signal.
+        // An old WebUI may not implement the handshake, so bound *only*
+        // that compatibility fallback; normal pages reveal on ready.
+        startupRevealSource_=source;
+        startupRevealDeadline_=GetTickCount64()+2000;
+    }
+
+    void TickStartupReveal()
+    {
+        if(!startupPlaceholder_||!startupRevealDeadline_||GetTickCount64()<startupRevealDeadline_)return;
+        if(CurrentChatSource()!=startupRevealSource_)
+        {startupRevealDeadline_=0;startupRevealSource_.clear();return;}
+        SetStartupPlaceholder(false);
     }
 
     void SetHtmlChromeActive(bool active)
@@ -838,7 +876,11 @@ private:
         if(!ChromeDocumentAvailable(source)||chromeOfferSource_!=source)return true;
         if(command==L"ready")
         {
-            SetHtmlChromeActive(true);ReportChromeState(true);return true;
+            SetHtmlChromeActive(true);
+            // The trusted page confirms its HTML header is laid out. This,
+            // not NavigationCompleted or a probe, releases native startup.
+            if(startupPlaceholder_)SetStartupPlaceholder(false);
+            ReportChromeState(true);return true;
         }
         if(!htmlChromeReady_||fullscreen_)return true;
         // Queue native actions after this WebView2 callback. Unknown strings
@@ -937,10 +979,9 @@ private:
                     CoTaskMemFree(source);
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
-                    // The offline script is at the end of the document; its
-                    // first probe can reveal even the legacy about:blank
-                    // fallback if NavigationCompleted is missing.
-                    if(localPage&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
+                    // Only the legacy native-caption fallback may reveal
+                    // from a probe. Trusted HTML chrome waits for ready.
+                    if(localPage&&!offlineResourceReady_&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
                     if(((trusted&&!waitingForBackend_)||(localPage&&offlineResourceReady_))&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
                     if(trusted&&!waitingForBackend_&&message.size()<=80&&CurrentChatSource()==messageOrigin)
                     {
@@ -973,6 +1014,7 @@ private:
                         args->put_Cancel(TRUE);return S_OK;
                     }
                     args->get_NavigationId(&chromeNavigation_);
+                    startupRevealDeadline_=0;startupRevealSource_.clear();
                     chromeOfflineNavigation_=offline;
                     chromePendingProbe_.clear();chromeOfferSource_.clear();chromeDocumentLoaded_=false;
                     // Settings changes take effect at navigation. If an
@@ -1004,9 +1046,9 @@ private:
                             ShowWaitingPage(waitingState_);
                             return S_OK;
                         }
-                        // First real document is ready: expose WebView2 rather
-                        // than its empty initialization surface.
-                        if(success&&chromeOfflineNavigation_)SetStartupPlaceholder(false);
+                        // A completed offline document may negotiate chrome;
+                        // keep the native spinner/caption until it is ready.
+                        if(success&&chromeOfflineNavigation_)CompleteStartupDocument();
                         if(chromeDocumentLoaded_&&!chromePendingProbe_.empty())OfferHtmlChrome(chromePendingProbe_);
                         else if(offlineResourceReady_&&OfflineSource(CurrentChatSource()))
                             OfferHtmlChrome(offlineUrl_);
@@ -1014,7 +1056,7 @@ private:
                     }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
                     webUiNavigation_=0;
-                    if(success){waitingForBackend_=false;waitingPageShown_=false;SetStartupPlaceholder(false);return S_OK;}
+                    if(success){waitingForBackend_=false;waitingPageShown_=false;CompleteStartupDocument();return S_OK;}
                     COREWEBVIEW2_WEB_ERROR_STATUS error{};
                     args->get_WebErrorStatus(&error);
                     if(error==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;
@@ -1226,14 +1268,14 @@ private:
     {
         if(fullscreen_||IsZoomed(hwnd_))return 0;
         const UINT dpi=GetDpiForWindow(hwnd_);
-        if((htmlChromeReady_||startupPlaceholder_)&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
+        if(resizeZones_.Available())return desktop_resize::Thickness(dpi);
         return GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
     }
     int FrameY() const
     {
         if(fullscreen_||IsZoomed(hwnd_))return 0;
         const UINT dpi=GetDpiForWindow(hwnd_);
-        if((htmlChromeReady_||startupPlaceholder_)&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
+        if(resizeZones_.Available())return desktop_resize::Thickness(dpi);
         return GetSystemMetricsForDpi(SM_CYSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
     }
 
@@ -1247,11 +1289,11 @@ private:
         if(!hwnd_)return;
         SyncDwmCorners();SyncDwmColors();
         RECT client{};GetClientRect(hwnd_,&client);
-        resizeZones_.Layout(client,GetDpiForWindow(hwnd_),(htmlChromeReady_||startupPlaceholder_)&&!fullscreen_&&!IsZoomed(hwnd_)&&!IsIconic(hwnd_));
-        // HTML chrome and the immediate native startup screen fill the
-        // whole client. Keep the old reserved margin if the layered resize
-        // affordance is unavailable or an older WebUI needs native fallback.
-        const bool overlay=(htmlChromeReady_||startupPlaceholder_)&&resizeZones_.Available();
+        resizeZones_.Layout(client,GetDpiForWindow(hwnd_),!fullscreen_&&!IsZoomed(hwnd_)&&!IsIconic(hwnd_));
+        // Keep the same full-bleed caption geometry even on a legacy
+        // native-caption fallback. Only a real resize-layer failure
+        // requires the old reserved margins.
+        const bool overlay=resizeZones_.Available();
         const int side=overlay?0:FrameX(),edge=overlay?0:FrameY();
         titleBar_.SetFrameInsets(side,edge);
         if(!fullscreen_&&(startupPlaceholder_||!htmlChromeReady_))titleBar_.Layout();
@@ -1295,6 +1337,8 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool startupPlaceholder_=true;
+    ULONGLONG startupRevealDeadline_=0;
+    std::wstring startupRevealSource_;
     SavedPlacement placement_{};
     bool placementTracking_=false,placementSuspended_=false,placementDirty_=true;
     ULONGLONG placementSaveAt_=0;
