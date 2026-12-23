@@ -111,29 +111,40 @@ WebView2 uses the installed Microsoft Edge WebView2 Runtime to render pages. The
 - [Microsoft: Visual C++ platform toolsets](https://learn.microsoft.com/en-us/cpp/build/how-to-modify-the-target-framework-and-platform-toolset)
 
 
-## Native themed title bar
+## Native desktop frame and HTML title bar
 
-The Windows C++ host draws its own title area using native controls and keeps
-the system resize styles, taskbar identity and caption drag/double-click behavior.
-The stock `WS_CAPTION` style is removed, including on fullscreen restoration,
-and activation never delegates to stock nonclient caption painting. Restored
-windows retain a uniform one-physical-pixel nonclient border with the exact
-active background color; the custom resize margins and all controls use the
-client theme. Windows 11 DWM is asked for standard `DWMWCP_ROUND` rounding
-on all four normal window corners, respecting OS snap policy. Maximized and
-fullscreen windows stay square and respect their work/monitor area respectively.
-Minimize, maximize/restore and close are accessible Win32 buttons. The WebUI and native browser viewport begin within the same DPI-scaled content
-rectangle (below the title bar and inside the restored resize margins); the
-native controller remains clipped to the requested browser rectangle.
+The Windows C++ host owns window placement, resize hit testing, taskbar identity,
+four-corner DWM rounding, and native caption actions. For a trusted loopback
+WarRoom WebUI, it enables WebView2 Settings9 nonclient-region support before
+navigation, allowing the actual 30 CSS-pixel WebUI header to use
+`app-region: drag` and the controls to use `app-region: no-drag`.
+The initial disconnected screen contains the same transparent HTML header.
+Older WebUIs or runtimes without this capability retain the native owner-drawn
+caption so users always have minimize, maximize/restore and close controls.
 
-A trusted configured loopback WebUI can send
+The fixed protocol is separate from browser tools:
+`WR_DESKTOP_CHROME/1\tprobe` receives `...\tavailable` for an enabled,
+trusted document only. After rendering the HTML header it sends
+`...\tready`; the host hides the native caption, expands the WebUI into its
+content rectangle, and sends `...\tstate\tmaximized` or `...\tstate\tnormal`
+on state changes. Only the negotiated current document can send
+`minimize`, `toggle_maximize` or `close`. The host-owned offline
+`about:blank` page uses the same restricted protocol while waiting for the
+backend. Site WebViews cannot use it. A top-level navigation clears negotiation
+and restores the native fallback until a new trusted header is ready.
+
+The streamed/natively rendered browser pane uses the same WebView content
+rectangle as its coordinate origin. A negotiated HTML caption occupies WebUI
+layout itself, so no native caption offset is added a second time. Fullscreen
+still covers the whole monitor using the native browser child and keeps chat
+logically visible behind it.
+
+The loopback WebUI can still send
 `WR_NATIVE_BROWSER/1\ttheme\t#RRGGBB\t#RRGGBB\t#RRGGBB` (background,
-text, accent) and an optional fourth `#RRGGBB` divider color. These are exact
-six-digit colors, not CSS expressions; malformed or unrelated messages are
-ignored, and unrelated sites cannot change the chrome. Accepted theme messages
-receive a native `theme\tsynced` event; unchanged colors do not trigger redraws. The disconnected
-page uses the same dark default title background until the WebUI supplies
-its active theme. Standard Windows high contrast colors take priority.
+text, accent), optionally followed by the divider color. The native fallback,
+resize margins and border follow the actual theme. A one-pixel themed nonclient
+border provides DWM's standard rounding hint on restored windows; maximized,
+snapped and fullscreen windows retain Windows' edge-to-edge behavior.
 
 ## Native browser fullscreen and mute
 

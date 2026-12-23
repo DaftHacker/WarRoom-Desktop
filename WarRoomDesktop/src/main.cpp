@@ -320,7 +320,7 @@ private:
             }
             if(PtInRect(&client,pt))
             {
-                if(pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
+                if(!htmlChromeReady_&&pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
                 return HTCLIENT;
             }
             return DefWindowProcW(hwnd_,message,wParam,lParam);
@@ -332,6 +332,7 @@ private:
             HDC dc=BeginPaint(hwnd_,&paint);
             RECT client{};GetClientRect(hwnd_,&client);
             if(fullscreen_)desktop_title::Fill(dc,client,RGB(0,0,0));
+            else if(htmlChromeReady_)desktop_title::Fill(dc,client,titleBar_.FrameBackground());
             else titleBar_.Paint(dc,client);
             EndPaint(hwnd_,&paint);
             return 0;
@@ -379,6 +380,7 @@ private:
 
         case WM_SIZE:
             ResizeWebView();
+            ReportChromeState();
             return 0;
 
         case WM_DPICHANGED:
@@ -478,6 +480,86 @@ private:
         }
     }
 
+    std::wstring CurrentChatSource()const
+    {
+        LPWSTR raw=nullptr;
+        if(!webView_||FAILED(webView_->get_Source(&raw))||!raw)return {};
+        std::wstring source(raw);CoTaskMemFree(raw);return source;
+    }
+
+    bool SetChromeRegions(bool enabled)
+    {
+        ComPtr<ICoreWebView2Settings> settings;
+        ComPtr<ICoreWebView2Settings9> nonClient;
+        BOOL actual=FALSE;
+        chromeRegionsEnabled_=false;
+        if(webView_&&SUCCEEDED(webView_->get_Settings(&settings))&&settings&&
+           SUCCEEDED(settings.As(&nonClient))&&nonClient&&
+           SUCCEEDED(nonClient->put_IsNonClientRegionSupportEnabled(enabled?TRUE:FALSE))&&
+           SUCCEEDED(nonClient->get_IsNonClientRegionSupportEnabled(&actual)))
+            chromeRegionsEnabled_=actual!=FALSE;
+        return chromeRegionsEnabled_==enabled;
+    }
+
+    void SetHtmlChromeActive(bool active)
+    {
+        if(htmlChromeReady_==active)return;
+        htmlChromeReady_=active;lastChromeMaximized_=-1;
+        if(!fullscreen_)titleBar_.SetVisible(!active);
+        ResizeWebView();
+    }
+
+    void ReportChromeState(bool force=false)
+    {
+        if(!webView_||!htmlChromeReady_)return;
+        const int maximized=IsZoomed(hwnd_)?1:0;
+        if(!force&&lastChromeMaximized_==maximized)return;
+        lastChromeMaximized_=maximized;
+        webView_->PostWebMessageAsString(maximized?L"WR_DESKTOP_CHROME/1\tstate\tmaximized":
+                                                  L"WR_DESKTOP_CHROME/1\tstate\tnormal");
+    }
+
+    void OfferHtmlChrome(const std::wstring& source)
+    {
+        if(!chromeDocumentLoaded_||!chromeRegionsForNavigation_||
+           !chromeRegionsEnabled_||CurrentChatSource()!=source)return;
+        chromeOfferSource_=source;
+        webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tavailable");
+    }
+
+    bool HandleHtmlChrome(const std::wstring& source,const std::wstring& message)
+    {
+        // Only the primary WebView's validated current document may request
+        // native chrome. The site controllers never receive this handler.
+        const auto fields=native_browser::Split(message,L'\t');
+        if(fields.empty()||fields[0]!=L"WR_DESKTOP_CHROME/1")return false;
+        if(fields.size()!=2||message.size()>64||CurrentChatSource()!=source)return true;
+        const auto& command=fields[1];
+        if(command==L"probe")
+        {
+            if(chromeRegionsForNavigation_&&chromeRegionsEnabled_)
+            {
+                if(chromeDocumentLoaded_)OfferHtmlChrome(source);
+                else chromePendingProbe_=source;
+            }
+            return true;
+        }
+        if(!chromeDocumentLoaded_||!chromeRegionsForNavigation_||
+           !chromeRegionsEnabled_||chromeOfferSource_!=source)return true;
+        if(command==L"ready")
+        {
+            SetHtmlChromeActive(true);ReportChromeState(true);return true;
+        }
+        if(!htmlChromeReady_||fullscreen_)return true;
+        // Queue native actions after this WebView2 callback. Unknown strings
+        // cannot trigger arbitrary system commands or navigation.
+        if(command==L"minimize")PostMessageW(hwnd_,WM_SYSCOMMAND,SC_MINIMIZE,0);
+        else if(command==L"toggle_maximize")
+            PostMessageW(hwnd_,WM_SYSCOMMAND,IsZoomed(hwnd_)?SC_RESTORE:SC_MAXIMIZE,0);
+        else if(command==L"close")PostMessageW(hwnd_,WM_SYSCOMMAND,SC_CLOSE,0);
+        return true;
+    }
+
     void InstallConnectionHandlers()
     {
         localBackend_=native_browser::LocalOrigin(native_browser::Origin(startUrl_));
@@ -495,6 +577,7 @@ private:
                     CoTaskMemFree(source);
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
+                    if(((trusted&&!waitingForBackend_)||localPage)&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
                     if(trusted&&!waitingForBackend_&&message.size()<=80)
                     {
                         if(titleBar_.ApplyTheme(native_browser::Split(message,L'\t')))
@@ -512,8 +595,18 @@ private:
                 {
                     LPWSTR raw=nullptr;
                     if(FAILED(args->get_Uri(&raw))||!raw)return S_OK;
-                    const bool local=native_browser::Origin(raw)==native_browser::Origin(startUrl_);
-                    CoTaskMemFree(raw);
+                    const std::wstring uri(raw);CoTaskMemFree(raw);
+                    const bool local=native_browser::Origin(uri)==native_browser::Origin(startUrl_);
+                    const bool offline=uri==L"about:blank"&&waitingForBackend_&&waitingPageShown_;
+                    args->get_NavigationId(&chromeNavigation_);
+                    chromePendingProbe_.clear();chromeOfferSource_.clear();chromeDocumentLoaded_=false;
+                    // Settings changes take effect at navigation. If an
+                    // external document disabled the feature, don't promise
+                    // HTML chrome for a navigation that wasn't pre-enabled.
+                    chromeRegionsForNavigation_=(local||offline)&&chromeRegionsEnabled_;
+                    if(!local&&!offline&&chromeRegionsEnabled_)SetChromeRegions(false);
+                    else if((local||offline)&&!chromeRegionsEnabled_)SetChromeRegions(true);
+                    SetHtmlChromeActive(false);
                     if(local)args->get_NavigationId(&webUiNavigation_);
                     return S_OK;
                 }).Get(),&registration);
@@ -522,9 +615,15 @@ private:
                 [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT
                 {
                     UINT64 id=0;args->get_NavigationId(&id);
+                    BOOL success=FALSE;args->get_IsSuccess(&success);
+                    if(chromeNavigation_&&id==chromeNavigation_)
+                    {
+                        chromeNavigation_=0;chromeDocumentLoaded_=success&&chromeRegionsForNavigation_;
+                        if(chromeDocumentLoaded_&&!chromePendingProbe_.empty())OfferHtmlChrome(chromePendingProbe_);
+                        chromePendingProbe_.clear();
+                    }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
                     webUiNavigation_=0;
-                    BOOL success=FALSE;args->get_IsSuccess(&success);
                     if(success){waitingForBackend_=false;waitingPageShown_=false;return S_OK;}
                     COREWEBVIEW2_WEB_ERROR_STATUS error{};
                     args->get_WebErrorStatus(&error);
@@ -540,6 +639,7 @@ private:
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
         waitingState_=state;waitingPageShown_=true;
         titleBar_.DefaultTheme();SyncDwmColors();
+        SetChromeRegions(true);
         const auto page=startup_connection::Page(state);
         if(FAILED(webView_->NavigateToString(page.c_str())))waitingPageShown_=false;
     }
@@ -549,6 +649,7 @@ private:
         if(!webView_)return;
         waitingForBackend_=false;
         waitingPageShown_=false;
+        if(localBackend_)SetChromeRegions(true);
         if(FAILED(webView_->Navigate(startUrl_.c_str())))
         {
             if(localBackend_){
@@ -634,8 +735,8 @@ private:
                     SWP_NOACTIVATE|SWP_NOZORDER|SWP_FRAMECHANGED);
                 if(fullscreenPlacement_.showCmd==SW_SHOWMAXIMIZED)ShowWindow(hwnd_,SW_MAXIMIZE);
             }
-            titleBar_.SetVisible(true);
-            ResizeWebView();
+            titleBar_.SetVisible(!htmlChromeReady_);
+            ResizeWebView();ReportChromeState(true);
         }
         browserPane_.ReportFullscreen(fullscreen_);
     }
@@ -655,6 +756,9 @@ private:
             settings->put_IsZoomControlEnabled(TRUE);
             settings->put_AreDefaultContextMenusEnabled(TRUE);
             settings->put_AreDefaultScriptDialogsEnabled(TRUE);
+            // Enable real CSS drag/no-drag only in the configured loopback
+            // chat WebView, before the first trusted document is loaded.
+            if(native_browser::LocalOrigin(native_browser::Origin(startUrl_)))SetChromeRegions(true);
         }
 
         if (webViewController_)
@@ -711,7 +815,7 @@ private:
         SyncDwmCorners();
         const int side=FrameX(),edge=FrameY();
         titleBar_.SetFrameInsets(side,edge);
-        if(!fullscreen_)titleBar_.Layout();
+        if(!fullscreen_&&!htmlChromeReady_)titleBar_.Layout();
         if(!webViewController_)return;
         RECT bounds{};
         if(GetClientRect(hwnd_,&bounds))
@@ -719,7 +823,7 @@ private:
             if(!fullscreen_)
             {
                 bounds.left=std::min(bounds.right,static_cast<LONG>(side));
-                bounds.top=std::min(bounds.bottom,static_cast<LONG>(titleBar_.Height()));
+                bounds.top=std::min(bounds.bottom,static_cast<LONG>(htmlChromeReady_?edge:titleBar_.Height()));
                 bounds.right=std::max(bounds.left,bounds.right-side);
                 bounds.bottom=std::max(bounds.top,bounds.bottom-edge);
             }
@@ -751,6 +855,10 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
+    bool chromeRegionsEnabled_=false,chromeRegionsForNavigation_=false,chromeDocumentLoaded_=false,htmlChromeReady_=false;
+    int lastChromeMaximized_=-1;
+    UINT64 chromeNavigation_=0;
+    std::wstring chromePendingProbe_,chromeOfferSource_;
     startup_connection::State waitingState_=startup_connection::State::Offline;
     std::future<startup_connection::State> probe_;
     ULONGLONG nextProbe_=0;
