@@ -73,11 +73,29 @@ namespace startup_connection
     inline std::wstring Page(State state)
     {
         std::wstring html=LR"wrhtml(<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en" data-warroom-theme="classic"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>WarRoom</title><style>
-:root{--red:#ff5252;--neon-blue:#58aaff;color-scheme:dark;font-family:system-ui,'Segoe UI',sans-serif}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;background:linear-gradient(140deg,#101a2b,#070c15);color:#f2f7ff}
+:root{
+  color-scheme:dark;--bg:#030610;--panel:#080e1b;--panel2:#0c1526;
+  --line:rgba(70,207,222,.82);--text:#dce9ff;--muted:#8298b9;
+  --accent:#5deee3;--accent2:#a58bff;--red:#ff668a;--neon-blue:#58aaff;
+  --desktop-chrome-height:40px;
+}
+*{box-sizing:border-box}html{background:var(--bg)}
+body{
+  margin:0;min-height:100vh;color:#e4f2ff;line-height:1.5;
+  font-family:Inter,"Segoe UI Variable","Segoe UI",Arial,sans-serif;font-size:13px;
+  background-color:var(--bg);
+  background-image:
+    radial-gradient(ellipse at 16% 0%,rgba(25,116,155,.15),transparent 42%),
+    radial-gradient(ellipse at 92% 14%,rgba(94,57,174,.14),transparent 38%),
+    radial-gradient(ellipse at 54% 100%,rgba(14,86,111,.10),transparent 48%),
+    linear-gradient(145deg,#030610 0%,#060a16 48%,#050817 100%);
+  background-attachment:fixed;accent-color:var(--accent);
+}
+button{font:inherit;color:inherit;cursor:pointer}
+::selection{background:rgba(93,238,227,.24);color:#f4ffff}
 /* Full-screen startup and automatic backend reconnection state. */
 .connection-overlay{
   position:fixed;inset:0;z-index:12000;display:grid;place-items:center;padding:22px;
@@ -88,12 +106,12 @@ namespace startup_connection
 .connection-overlay.is-hidden{opacity:0;visibility:hidden;pointer-events:none}
 .connection-card{
   display:flex;align-items:center;gap:17px;width:min(100%,580px);padding:22px 24px;
-  border:1px solid rgba(133,169,215,.28);border-radius:15px;
+  border:1px solid rgba(93,238,227,.26);border-radius:15px;
 }
 .connection-overlay[data-state="disconnected"] .connection-card{border-color:rgba(255,82,82,.78)}
 .connection-card{
-  background:linear-gradient(145deg,rgba(22,37,61,.97),rgba(11,20,37,.97));
-  box-shadow:0 24px 80px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.05);
+  background:linear-gradient(145deg,rgba(10,19,36,.99),rgba(4,9,20,.99));
+  box-shadow:0 28px 100px rgba(0,0,0,.72),0 0 42px rgba(45,218,218,.09),0 0 80px rgba(135,100,255,.045);
 }
 .connection-spinner{
   width:46px;height:46px;flex:0 0 46px;border-radius:50%;
@@ -119,33 +137,52 @@ namespace startup_connection
 }
 .connection-overlay[data-state="disconnected"] .connection-state{color:#ff9cac;border-color:rgba(255,113,140,.35)}
 @keyframes connection-spin{to{transform:rotate(360deg)}}
+@keyframes warroom-ui-entry-pop{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+.connection-overlay[data-state="disconnected"] .connection-card{animation:warroom-ui-entry-pop .2s cubic-bezier(.2,.75,.25,1) both}
+@supports (mask-image:radial-gradient(#000,transparent)) and (background:conic-gradient(red,blue)){
+  html[data-warroom-theme] .connection-overlay .connection-spinner{
+    --connection-spinner-stops:color-mix(in srgb,var(--accent) 35%,var(--line)),var(--accent),var(--accent2,var(--accent));
+    border:0;box-shadow:none;background:conic-gradient(from 42deg,transparent 0 16%,var(--connection-spinner-stops));
+    mask-image:radial-gradient(farthest-side,transparent calc(100% - 4px),#000 calc(100% - 3px))
+  }
+  html[data-warroom-theme] .connection-overlay[data-state="disconnected"] .connection-spinner{
+    --connection-spinner-stops:color-mix(in srgb,var(--red,#ef7777) 45%,var(--line)),var(--red,#ef7777),color-mix(in srgb,var(--red,#ef7777) 72%,var(--text))
+  }
+}
 @media(max-width:520px){
   .connection-card{align-items:flex-start;flex-wrap:wrap;padding:18px}
   .connection-state{margin-left:53px}
 }
 @media(prefers-reduced-motion:reduce){
-  .connection-spinner{animation-duration:2.5s}
+  .connection-overlay .connection-spinner,
+  .connection-overlay[data-state="disconnected"] .connection-spinner{animation:connection-spin 2.5s linear infinite!important}
+  .connection-overlay[data-state="disconnected"] .connection-card{animation:none!important}
   .connection-overlay{transition:none}
 }
-.connection-retry{display:block;margin:8px auto 0;padding:6px 12px;color:#9eb0cb;background:#132744;border:1px solid rgba(133,169,215,.28);border-radius:7px;font:inherit;font-size:12px;cursor:pointer}
-.connection-retry:focus-visible{outline:2px solid #58aaff;outline-offset:2px}
-.desktop-chrome{position:fixed;inset:0 0 auto;height:40px;display:flex;align-items:center;gap:0;padding:0;z-index:12001;background:transparent;color:inherit;user-select:none;-webkit-app-region:drag;app-region:drag}
-.desktop-chrome[hidden]{display:none!important}
-.desktop-chrome-spacer{flex:1;min-width:0}
-.desktop-chrome button{display:grid;place-items:center;width:42px;height:40px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;cursor:pointer;outline:none;-webkit-app-region:no-drag;app-region:no-drag}
-.desktop-chrome button svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.2;pointer-events:none}
-.desktop-chrome button:hover{background:rgba(158,176,203,.14)}
-.desktop-chrome button[data-chrome="close"]:hover{background:#c42b37;color:#fff}
-.desktop-chrome button:focus-visible{outline:1px solid #58aaff;outline-offset:-2px}
-.desktop-chrome .restore-icon,.desktop-chrome[data-maximized="true"] .maximize-icon{display:none}
-.desktop-chrome[data-maximized="true"] .restore-icon{display:block}
-body.desktop-chrome-active .connection-overlay{padding-top:62px}
+.connection-retry{display:block;margin:8px auto 0;padding:6px 12px;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12px;cursor:pointer}
+.connection-retry:hover{border-color:var(--accent)}
+.connection-retry:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#desktop-window-chrome[hidden]{display:none!important}
+#desktop-window-chrome{position:fixed;inset:0 0 auto 0;height:var(--desktop-chrome-height,40px);z-index:2147483000;display:flex;align-items:center;justify-content:flex-end;gap:0;padding:0;border:0;background:transparent;color:var(--text);user-select:none;-webkit-user-select:none;-webkit-app-region:drag;app-region:drag}
+#desktop-window-chrome .desktop-chrome-spacer{flex:1;min-width:0}
+#desktop-window-chrome .desktop-window-buttons{display:flex;height:100%;align-items:stretch;-webkit-app-region:no-drag;app-region:no-drag}
+#desktop-window-chrome button{width:42px;height:100%;display:grid;place-items:center;padding:0;margin:0;background:transparent;border:0;color:var(--text);border-radius:0;box-shadow:none;-webkit-app-region:no-drag;app-region:no-drag}
+#desktop-window-chrome button svg{width:12px;height:12px;display:block;stroke:currentColor;fill:none;stroke-width:1.3;stroke-linecap:square}
+#desktop-window-chrome button:hover{background:color-mix(in srgb,var(--text) 13%,transparent)}
+#desktop-window-chrome button:focus-visible{outline:1px solid var(--accent);outline-offset:-2px}
+#desktop-window-chrome #desktop-window-close:hover{background:#c42b1c;color:white}
+#desktop-window-chrome .desktop-restore-glyph{display:none}
+#desktop-window-chrome[data-window-state="maximized"] .desktop-maximize-glyph{display:none}
+#desktop-window-chrome[data-window-state="maximized"] .desktop-restore-glyph{display:block}
+html[data-warroom-desktop-chrome] .connection-overlay{top:var(--desktop-chrome-height)!important}
 </style></head><body>
-<header class="desktop-chrome" id="desktop-chrome" hidden aria-label="WarRoom window">
+<header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
   <span class="desktop-chrome-spacer" aria-hidden="true"></span>
-  <button type="button" data-chrome="minimize" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 8h8"/></svg></button>
-  <button type="button" data-chrome="toggle_maximize" id="desktop-maximize" title="Maximize" aria-label="Maximize"><svg class="maximize-icon" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8"/></svg><svg class="restore-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2h6v6M2 4h6v6H2z"/></svg></button>
-  <button type="button" data-chrome="close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 2 8 8M10 2l-8 8"/></svg></button>
+  <div class="desktop-window-buttons">
+    <button id="desktop-window-minimize" data-chrome="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12"/></svg></button>
+    <button id="desktop-window-maximize" data-chrome="toggle_maximize" type="button" title="Maximize" aria-label="Maximize"><svg class="desktop-maximize-glyph" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11"/></svg><svg class="desktop-restore-glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 4V2.5h8.5V11H12M2.5 5.5H10.5V13.5H2.5z"/></svg></button>
+    <button id="desktop-window-close" data-chrome="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button>
+  </div>
 </header>
 <div id="connection-overlay" class="connection-overlay" data-state="WR_STATE" role="status" aria-live="polite" aria-atomic="true">
   <div class="connection-card">
@@ -163,7 +200,7 @@ body.desktop-chrome-active .connection-overlay{padding-top:62px}
   const bridge=window.chrome?.webview;
   document.getElementById("retry").addEventListener("click",()=>bridge?.postMessage("WR_DESKTOP_RETRY/1"));
   if (!bridge) return;
-  const prefix="WR_DESKTOP_CHROME/1", header=document.getElementById("desktop-chrome");
+  const prefix="WR_DESKTOP_CHROME/1", header=document.getElementById("desktop-window-chrome");
   const send=command=>bridge.postMessage(prefix+"\t"+command);
   let acknowledged=false,attempts=0;
   const probe=setInterval(()=>{if(acknowledged||++attempts>8)clearInterval(probe);else send("probe")},900);
@@ -173,12 +210,12 @@ body.desktop-chrome-active .connection-overlay{padding-top:62px}
     if(fields[0]!==prefix)return;
     if(fields.length===2&&fields[1]==="available"){
       header.hidden=false;
-      document.body.classList.add("desktop-chrome-active");
+      document.documentElement.setAttribute("data-warroom-desktop-chrome","");
       requestAnimationFrame(()=>requestAnimationFrame(()=>send("ready")));
     }else if(fields.length===3&&fields[1]==="state"&&(fields[2]==="normal"||fields[2]==="maximized")){
       acknowledged=true;clearInterval(probe);
-      const maximized=fields[2]==="maximized",button=document.getElementById("desktop-maximize");
-      header.dataset.maximized=String(maximized);
+      const maximized=fields[2]==="maximized",button=document.getElementById("desktop-window-maximize");
+      header.dataset.windowState=maximized?"maximized":"normal";
       button.title=maximized?"Restore":"Maximize";button.setAttribute("aria-label",button.title);
     }
   });

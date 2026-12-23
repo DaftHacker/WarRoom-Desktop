@@ -118,7 +118,10 @@ four-corner DWM rounding, and native caption actions. For a trusted loopback
 WarRoom WebUI, it enables WebView2 Settings9 nonclient-region support before
 navigation, allowing the actual 40 CSS-pixel WebUI header to use
 `app-region: drag` and the controls to use `app-region: no-drag`.
-The initial disconnected screen contains the same transparent HTML header.
+The initial disconnected screen mirrors the current Classic WebUI background,
+connection overlay and spinner, with the same transparent HTML header and
+caption glyphs. The offline page uses the default palette until the trusted
+WebUI is connected; it does not need access to user theme preferences.
 Both the HTML and fallback native header are a continuous background, with
 no visible app name, logo or divider, and just the three caption controls.
 The system window title and icon remain available to the taskbar.

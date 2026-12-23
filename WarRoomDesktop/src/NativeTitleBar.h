@@ -110,7 +110,7 @@ namespace desktop_title
         }
         void DefaultTheme()
         {
-            background_=RGB(7,12,21);text_=RGB(242,247,255);accent_=RGB(88,170,255);line_=RGB(37,48,62);Redraw();
+            background_=RGB(3,6,16);text_=RGB(220,233,255);accent_=RGB(93,238,227);line_=RGB(26,44,69);Redraw();
         }
 
         void Redraw()const
@@ -222,6 +222,6 @@ namespace desktop_title
         int sideInset_=0,topInset_=0;
         HWND owner_=nullptr,hover_=nullptr;
         HWND buttons_[3]{};
-        COLORREF background_=RGB(7,12,21),text_=RGB(242,247,255),accent_=RGB(88,170,255),line_=RGB(37,48,62);
+        COLORREF background_=RGB(3,6,16),text_=RGB(220,233,255),accent_=RGB(93,238,227),line_=RGB(26,44,69);
     };
 }

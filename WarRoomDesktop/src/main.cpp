@@ -773,7 +773,7 @@ private:
         {
             ComPtr<ICoreWebView2Controller2> colorController;
             if(SUCCEEDED(webViewController_.As(&colorController))&&colorController)
-                colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,7,12,21});
+                colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,3,6,16});
             EventRegistrationToken accelerator{};
             webViewController_->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
                 [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT
