@@ -662,9 +662,9 @@ private:
             // Analytic coverage over about one physical pixel gives
             // antialiasing without discrete sub-arcs or stroke overdraw.
             sample.core=1.0f-Smooth((distance-(2.0f*scale-.65f))/1.3f);
-            const float near=distance/(3.0f*scale),far=distance/(6.0f*scale);
-            sample.nearGlow=std::exp(-.5f*near*near);
-            sample.farGlow=std::exp(-.5f*far*far);
+            const float nearDistance=distance/(3.0f*scale),farDistance=distance/(6.0f*scale);
+            sample.nearGlow=std::exp(-.5f*nearDistance*nearDistance);
+            sample.farGlow=std::exp(-.5f*farDistance*farDistance);
         }
     }
 
