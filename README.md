@@ -68,8 +68,9 @@ For loopback URLs the desktop checks WarRoom's existing `/api/health` endpoint
 in a background worker. Ready or degraded startup opens the actual configured
 WarRoom WebUI directly. While the server is unavailable or still initializing,
 an in-memory HTML page mirrors the WebUI's connection overlay, including its
-spinner, disconnected copy and startup/loading state. It retries automatically
-and offers **Retry now**. The offline document has no external resources and
+spinner, disconnected copy and startup/loading state. It retries automatically,
+waiting 1.5 seconds after each completed health check. No manual retry button
+is necessary. The offline document has no external resources and
 cannot use the privileged native browser bridge. It cannot launch or install
 the backend.
 

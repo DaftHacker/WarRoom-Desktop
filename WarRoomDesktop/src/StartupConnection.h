@@ -161,9 +161,6 @@ button{font:inherit;color:inherit;cursor:pointer}
   .connection-overlay[data-state="disconnected"] .connection-card{animation:none!important}
   .connection-overlay{transition:none}
 }
-.connection-retry{display:block;margin:8px auto 0;padding:6px 12px;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;font:inherit;font-size:12px;cursor:pointer}
-.connection-retry:hover{border-color:var(--accent)}
-.connection-retry:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #desktop-window-chrome[hidden]{display:none!important}
 #desktop-window-chrome{position:fixed;inset:0 0 auto 0;height:var(--desktop-chrome-height,40px);z-index:2147483000;display:flex;align-items:center;justify-content:flex-end;gap:0;padding:0;border:0;background:transparent;color:var(--text);user-select:none;-webkit-user-select:none;-webkit-app-region:drag;app-region:drag}
 #desktop-window-chrome .desktop-chrome-spacer{flex:1;min-width:0}
@@ -198,7 +195,6 @@ button{font:inherit;color:inherit;cursor:pointer}
     <div class="connection-copy">
       <strong id="connection-title">WR_TITLE</strong>
       <span id="connection-detail">WR_DETAIL</span>
-      <button class="connection-retry" type="button" id="retry">Retry now</button>
     </div>
     <span class="connection-state" id="connection-state-label">WR_LABEL</span>
   </div>
@@ -206,7 +202,6 @@ button{font:inherit;color:inherit;cursor:pointer}
 <script>
 (() => {
   const bridge=window.chrome?.webview;
-  document.getElementById("retry").addEventListener("click",()=>bridge?.postMessage("WR_DESKTOP_RETRY/1"));
   if (!bridge) return;
   const prefix="WR_DESKTOP_CHROME/1", header=document.getElementById("desktop-window-chrome");
   const send=command=>bridge.postMessage(prefix+"\t"+command);
