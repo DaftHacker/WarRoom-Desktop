@@ -258,6 +258,7 @@ private:
         {
         case WM_NCCALCSIZE:
         {
+            if(fullscreen_)return 0;
             // Keep the system resize frame, maximize/work-area geometry and
             // taskbar styles. Remove only the stock caption from client layout.
             RECT* rect=wParam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]:
@@ -271,6 +272,7 @@ private:
 
         case WM_NCHITTEST:
         {
+            if(fullscreen_)return HTCLIENT;
             POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
             ScreenToClient(hwnd_,&pt);
             RECT client{};GetClientRect(hwnd_,&client);
@@ -287,7 +289,8 @@ private:
             PAINTSTRUCT paint{};
             HDC dc=BeginPaint(hwnd_,&paint);
             RECT client{};GetClientRect(hwnd_,&client);
-            titleBar_.Paint(dc,client);
+            if(fullscreen_)desktop_title::Fill(dc,client,RGB(0,0,0));
+            else titleBar_.Paint(dc,client);
             EndPaint(hwnd_,&paint);
             return 0;
         }
@@ -307,6 +310,22 @@ private:
         case WM_SYSCOLORCHANGE:
             titleBar_.Redraw();break;
 
+        case native_browser::kExitFullscreenMessage:
+            if(fullscreen_)SetBrowserFullscreen(false);
+            return 0;
+
+        case WM_KEYDOWN:
+            if(fullscreen_&&wParam==VK_ESCAPE){SetBrowserFullscreen(false);return 0;}
+            break;
+
+        case WM_SYSCOMMAND:
+            if(fullscreen_&&(wParam&0xfff0)==SC_MINIMIZE)SetBrowserFullscreen(false);
+            break;
+
+        case WM_DISPLAYCHANGE:
+            if(fullscreen_&&!FitFullscreenMonitor(MonitorFromWindow(hwnd_,MONITOR_DEFAULTTONEAREST)))SetBrowserFullscreen(false);
+            break;
+
         case WM_TIMER:
             if(wParam==1){ browserPane_.Tick();TickConnection();return 0; }
             break;
@@ -317,13 +336,14 @@ private:
             return 0;
 
         case WM_SIZE:
-            titleBar_.Layout();
+            if(!fullscreen_)titleBar_.Layout();
             ResizeWebView();
             return 0;
 
         case WM_DPICHANGED:
         {
             const auto* suggestedBounds = reinterpret_cast<const RECT*>(lParam);
+            if(fullscreen_){if(!FitFullscreenMonitor(MonitorFromRect(suggestedBounds,MONITOR_DEFAULTTONEAREST)))SetBrowserFullscreen(false);return 0;}
             SetWindowPos(
                 hwnd_,
                 nullptr,
@@ -338,6 +358,7 @@ private:
         }
 
         case WM_CLOSE:
+            if(fullscreen_)SetBrowserFullscreen(false);
             DestroyWindow(hwnd_);
             return 0;
 
@@ -395,7 +416,8 @@ private:
                                 }
 
                                 ConfigureWebView();
-                                browserPane_.Install(hwnd_, webView_.Get(), startUrl_, GetWebViewUserDataDirectory(L"ManagedBrowser"));
+                                browserPane_.Install(hwnd_,webView_.Get(),startUrl_,GetWebViewUserDataDirectory(L"ManagedBrowser"),
+                                    [this](bool active){SetBrowserFullscreen(active);});
                                 ResizeWebView();
                                 InstallConnectionHandlers();
                                 if(localBackend_)TickConnection();
@@ -507,6 +529,71 @@ private:
         catch(...){ShowWaitingPage(startup_connection::State::Offline);nextProbe_=GetTickCount64()+1500;}
     }
 
+    bool FitFullscreenMonitor(HMONITOR monitor)
+    {
+        if(fittingFullscreen_)return true;
+        MONITORINFO info{sizeof(MONITORINFO)};
+        if(!monitor||!GetMonitorInfoW(monitor,&info))return false;
+        const auto& rect=info.rcMonitor;
+        fittingFullscreen_=true;
+        const bool positioned=SetWindowPos(hwnd_,HWND_TOP,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                            SWP_FRAMECHANGED|SWP_NOACTIVATE|SWP_NOOWNERZORDER)!=FALSE;
+        fittingFullscreen_=false;
+        RECT client{};POINT origin{0,0};
+        return positioned&&GetClientRect(hwnd_,&client)&&ClientToScreen(hwnd_,&origin)&&
+            origin.x==rect.left&&origin.y==rect.top&&client.right==rect.right-rect.left&&client.bottom==rect.bottom-rect.top;
+    }
+
+    void SetBrowserFullscreen(bool active)
+    {
+        if(active==fullscreen_){browserPane_.ReportFullscreen(fullscreen_);return;}
+        if(active)
+        {
+            if(!hwnd_||!browserPane_.CanFullscreen())
+            {browserPane_.ReportFullscreen(false);return;}
+            const HMONITOR monitor=MonitorFromWindow(hwnd_,MONITOR_DEFAULTTONEAREST);
+            fullscreenPlacement_.length=sizeof(WINDOWPLACEMENT);
+            if(!GetWindowPlacement(hwnd_,&fullscreenPlacement_)||!GetWindowRect(hwnd_,&fullscreenWindowRect_))
+            {browserPane_.ReportFullscreen(false);return;}
+            fullscreenStyle_=GetWindowLongPtrW(hwnd_,GWL_STYLE);
+
+            fullscreen_=true;
+            titleBar_.SetVisible(false);
+            browserPane_.SetFullscreen(true);
+            if(IsZoomed(hwnd_)||IsIconic(hwnd_))ShowWindow(hwnd_,SW_RESTORE);
+            const LONG_PTR style=(fullscreenStyle_&~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW|WS_MAXIMIZE|WS_MINIMIZE))|
+                                 static_cast<LONG_PTR>(WS_POPUP);
+            SetLastError(0);
+            const LONG_PTR previous=SetWindowLongPtrW(hwnd_,GWL_STYLE,style);
+            if((!previous&&GetLastError()!=0)||!FitFullscreenMonitor(monitor))
+            {SetBrowserFullscreen(false);return;}
+            ResizeWebView();
+            browserPane_.FocusActive();
+        }
+        else
+        {
+            // Restore frame and prior placement. If the style cannot be
+            // restored, report the actual current fullscreen state.
+            SetLastError(0);
+            const LONG_PTR previous=SetWindowLongPtrW(hwnd_,GWL_STYLE,
+                fullscreenStyle_&~static_cast<LONG_PTR>(WS_MAXIMIZE|WS_MINIMIZE));
+            if(!previous&&GetLastError()!=0){browserPane_.ReportFullscreen(true);return;}
+            fullscreen_=false;
+            browserPane_.SetFullscreen(false);
+            SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+            if(!SetWindowPlacement(hwnd_,&fullscreenPlacement_))
+            {
+                const auto& rect=fullscreenWindowRect_;
+                SetWindowPos(hwnd_,nullptr,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                    SWP_NOACTIVATE|SWP_NOZORDER|SWP_FRAMECHANGED);
+                if(fullscreenPlacement_.showCmd==SW_SHOWMAXIMIZED)ShowWindow(hwnd_,SW_MAXIMIZE);
+            }
+            titleBar_.SetVisible(true);
+            ResizeWebView();
+        }
+        browserPane_.ReportFullscreen(fullscreen_);
+    }
+
     void ConfigureWebView()
     {
         if (!webView_)
@@ -529,6 +616,17 @@ private:
             ComPtr<ICoreWebView2Controller2> colorController;
             if(SUCCEEDED(webViewController_.As(&colorController))&&colorController)
                 colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,7,12,21});
+            EventRegistrationToken accelerator{};
+            webViewController_->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT
+                {
+                    if(!fullscreen_)return S_OK;
+                    COREWEBVIEW2_KEY_EVENT_KIND kind{};UINT key=0;
+                    args->get_KeyEventKind(&kind);args->get_VirtualKey(&key);
+                    if(key==VK_ESCAPE&&(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN))
+                    {args->put_Handled(TRUE);PostMessageW(hwnd_,native_browser::kExitFullscreenMessage,0,0);}
+                    return S_OK;
+                }).Get(),&accelerator);
             webViewController_->put_IsVisible(TRUE);
         }
     }
@@ -543,7 +641,7 @@ private:
         RECT bounds{};
         if (GetClientRect(hwnd_, &bounds))
         {
-            bounds.top=std::min(bounds.bottom,static_cast<LONG>(titleBar_.Height()));
+            bounds.top=fullscreen_?0:std::min(bounds.bottom,static_cast<LONG>(titleBar_.Height()));
             webViewController_->put_Bounds(bounds);
             browserPane_.SetContentTop(bounds.top);
         }
@@ -578,6 +676,10 @@ private:
     UINT64 webUiNavigation_=0;
     std::wstring executableDirectory_;
     std::wstring startUrl_;
+    bool fullscreen_=false,fittingFullscreen_=false;
+    WINDOWPLACEMENT fullscreenPlacement_{sizeof(WINDOWPLACEMENT)};
+    RECT fullscreenWindowRect_{};
+    LONG_PTR fullscreenStyle_=0;
     desktop_title::Bar titleBar_;
     native_browser::Pane browserPane_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;

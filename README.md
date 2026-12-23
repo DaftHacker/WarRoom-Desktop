@@ -127,6 +127,25 @@ ignored, and unrelated sites cannot change the chrome. The disconnected
 page uses the same dark default title background until the WebUI supplies
 its active theme. Standard Windows high contrast colors take priority.
 
+## Native browser fullscreen and mute
+
+Fullscreen from the WebUI uses the trusted native host protocol
+`WR_NATIVE_BROWSER/1\tfullscreen\tenter` or `...\tfullscreen\texit`.
+The host expands the current desktop window to the entire current monitor,
+hides the custom title bar, and fills the client rectangle with the selected
+native browser tab. It checks the resulting monitor-sized client before
+reporting `...\tfullscreen\ttrue`; exit reports false. Escape works from
+the browser controller as well as the host and chat controller. Hiding the
+pane, disconnecting, changing the chat's document, closing its active tab,
+or closing the desktop exits fullscreen. The normal window placement, title
+bar and pane bounds are restored; tabs and audio remain in the same runtime.
+
+The existing tab command protocol also supports `mute` for an existing tab:
+the URL argument must be exactly `1` (mute) or `0` (unmute), with no origins.
+The native WebView2 media API verifies the effect before returning
+`{"muted":true}` or false; status and list include that property when
+supported. No tab selection or navigation is required.
+
 ## Native embedded browser
 
 Pull the matching WarRoom main update and run its local backend. Start this

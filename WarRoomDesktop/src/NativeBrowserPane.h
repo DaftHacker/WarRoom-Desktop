@@ -18,6 +18,7 @@ namespace native_browser
     using Microsoft::WRL::Callback;
     using Microsoft::WRL::ComPtr;
     inline constexpr wchar_t kPrefix[] = L"WR_NATIVE_BROWSER/1";
+    inline constexpr UINT kExitFullscreenMessage=WM_APP+43;
 
     inline std::vector<std::wstring> Split(const std::wstring& text, wchar_t separator)
     {
@@ -166,9 +167,10 @@ namespace native_browser
 
     public:
         void Install(HWND owner, ICoreWebView2* chat, const std::wstring& startUrl,
-                     const std::wstring& profile)
+                     const std::wstring& profile,std::function<void(bool)> fullscreenRequest)
         {
             owner_=owner; chat_=chat; startOrigin_=Origin(startUrl); profile_=profile;
+            fullscreenRequest_=std::move(fullscreenRequest);
             if (!LocalOrigin(startOrigin_) || !chat_) return;
             // Chat and browser controllers must not share the same HWND.
             // A clipped native child is the browser's visual/input container;
@@ -196,12 +198,12 @@ namespace native_browser
             chat_->add_NavigationStarting(
                 Callback<ICoreWebView2NavigationStartingEventHandler>(
                     [this](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs*)->HRESULT
-                    { shown_=false;Resize();return S_OK; }).Get(),&chatNavigationToken_);
+                    { Hide();return S_OK; }).Get(),&chatNavigationToken_);
         }
 
         void Shutdown()
         {
-            closed_=true;
+            closed_=true;fullscreen_=false;fullscreenRequest_={};
             if (chat_ && installed_) { chat_->remove_WebMessageReceived(messageToken_); chat_->remove_NavigationStarting(chatNavigationToken_); installed_=false; }
             for(auto& entry: tabs_)
                 if (entry.second->controller) { entry.second->pending.clear();entry.second->controller->Close(); }
@@ -213,11 +215,32 @@ namespace native_browser
 
         void Tick()
         {
-            if (shown_ && heartbeatSeen_ && GetTickCount64()-lastHeartbeat_>8000) { shown_=false;Resize(); }
+            if (shown_ && heartbeatSeen_ && GetTickCount64()-lastHeartbeat_>8000) Hide();
             else if(shown_)Resize();
         }
 
         void SetContentTop(LONG top){contentTop_=std::max(0L,top);}
+
+        bool CanFullscreen()const
+        {
+            auto active=tabs_.find(active_);
+            return host_&&shown_&&active!=tabs_.end()&&active->second->controller&&
+                   bounds_.right>bounds_.left&&bounds_.bottom>bounds_.top;
+        }
+        void SetFullscreen(bool active)
+        {
+            fullscreen_=active;Resize();
+        }
+        void FocusActive()
+        {
+            auto active=tabs_.find(active_);
+            if(active!=tabs_.end()&&active->second->controller)
+                active->second->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        void ReportFullscreen(bool active)
+        {
+            Send(std::wstring(kPrefix)+L"\tfullscreen\t"+(active?L"true":L"false"));
+        }
 
         void ParentMoved()
         {
@@ -238,6 +261,7 @@ namespace native_browser
                 std::clamp(bounds_.top+origin,origin,client.bottom),
                 std::clamp(bounds_.right,client.left,client.right),
                 std::clamp(bounds_.bottom+origin,origin,client.bottom)};
+            if(fullscreen_)rect=client;
             const auto active=tabs_.find(active_);
             bool wanted=shown_&&active!=tabs_.end()&&active->second->controller
                 &&rect.right>rect.left&&rect.bottom>rect.top;
@@ -297,6 +321,12 @@ namespace native_browser
         }
 
     private:
+        void Hide()
+        {
+            shown_=false;
+            if(fullscreen_&&fullscreenRequest_)fullscreenRequest_(false);
+            Resize();
+        }
         void Send(const std::wstring& message)
         {
             if(chat_&&!closed_) chat_->PostWebMessageAsString(message.c_str());
@@ -318,6 +348,12 @@ namespace native_browser
             if (!view || FAILED(view->get_DocumentTitle(&value)) || !value) return {};
             std::wstring result(value); CoTaskMemFree(value); return result;
         }
+        static std::wstring MutedMetadata(ICoreWebView2* view)
+        {
+            ComPtr<ICoreWebView2_8> audio;BOOL muted=FALSE;
+            if(!view||FAILED(view->QueryInterface(IID_PPV_ARGS(audio.GetAddressOf())))||!audio||FAILED(audio->get_IsMuted(&muted)))return {};
+            return muted?L",\"muted\":true":L",\"muted\":false";
+        }
         std::wstring PaneStatus() const
         {
             BOOL controllerVisible=FALSE;
@@ -329,6 +365,7 @@ namespace native_browser
             const auto truth=[](bool value){return std::wstring(value?L"true":L"false");};
             return L"{\"requested\":"+truth(shown_)+
                    L",\"visible\":"+truth(host_&&IsWindowVisible(host_))+
+                   L",\"fullscreen\":"+truth(fullscreen_)+
                    L",\"bounds\":{\"x\":"+std::to_wstring(r.left)+
                    L",\"y\":"+std::to_wstring(r.top)+
                    L",\"width\":"+std::to_wstring(r.right-r.left)+
@@ -346,7 +383,9 @@ namespace native_browser
             if(fields.size()<2||fields[0]!=kPrefix) return;
             if(fields[1]==L"ping"&&fields.size()==2){lastHeartbeat_=GetTickCount64();Send(std::wstring(kPrefix)+L"\tready\tnative_webview2"); return;}
             if(fields[1]==L"heartbeat"&&fields.size()==2){heartbeatSeen_=true;lastHeartbeat_=GetTickCount64();return;}
-            if(fields[1]==L"hide"&&fields.size()==2){shown_=false;Resize();return;}
+            if(fields[1]==L"hide"&&fields.size()==2){Hide();return;}
+            if(fields[1]==L"fullscreen"&&fields.size()==3&&(fields[2]==L"enter"||fields[2]==L"exit"))
+            {if(fullscreenRequest_)fullscreenRequest_(fields[2]==L"enter");return;}
             if(fields[1]==L"bounds"&&fields.size()==6)
             {
                 try
@@ -357,7 +396,10 @@ namespace native_browser
                         return std::stoi(value);
                     };
                     const int x=parse(fields[2]),y=parse(fields[3]),w=parse(fields[4]),h=parse(fields[5]);
-                    bounds_={x,y,x+w,y+h};shown_=w>0&&h>0;lastHeartbeat_=GetTickCount64();Resize();
+                    // Fullscreen keeps the last ordinary pane rectangle. The
+                    // renderer may emit intermediate resize measurements.
+                    lastHeartbeat_=GetTickCount64();
+                    if(!fullscreen_){bounds_={x,y,x+w,y+h};shown_=w>0&&h>0;Resize();}
                 }
                 catch(const std::exception&) {}
                 return;
@@ -386,7 +428,7 @@ namespace native_browser
                     json+=L"{\"tab_id\":"+Quote(entry.first)+
                           L",\"title\":"+Quote(Bounded(Title(tab->view.Get()),200))+
                           L",\"url\":"+Quote(Bounded(Source(tab->view.Get()),2048))+
-                          L",\"loading\":"+std::wstring(tab->loading||tab->navigating?L"true":L"false")+L"}";
+                          L",\"loading\":"+std::wstring(tab->loading||tab->navigating?L"true":L"false")+MutedMetadata(tab->view.Get())+L"}";
                 }
                 json+=L"],\"selected_tab\":";
                 json+=selected?Quote(active_):L"null";
@@ -404,11 +446,21 @@ namespace native_browser
             if(!tab->view){Error(id,L"Native browser tab is unavailable.");return;}
             if(operation==L"status")
             {
-                Reply(id,true,L"{\"url\":"+Quote(Source(tab->view.Get()))+L",\"title\":"+Quote(Title(tab->view.Get()))+L",\"loading\":"+std::wstring(tab->loading||tab->navigating?L"true":L"false")+L"}");
+                Reply(id,true,L"{\"url\":"+Quote(Source(tab->view.Get()))+L",\"title\":"+Quote(Title(tab->view.Get()))+L",\"loading\":"+std::wstring(tab->loading||tab->navigating?L"true":L"false")+MutedMetadata(tab->view.Get())+L"}");
+            }
+            else if(operation==L"mute")
+            {
+                if((url!=L"1"&&url!=L"0")||!allowed.empty()){Error(id,L"Invalid native tab mute request.");return;}
+                ComPtr<ICoreWebView2_8> audio;BOOL muted=FALSE;
+                if(FAILED(tab->view.As(&audio))||!audio||FAILED(audio->put_IsMuted(url==L"1"?TRUE:FALSE))||
+                   FAILED(audio->get_IsMuted(&muted))||((muted!=FALSE)!=(url==L"1")))
+                {Error(id,L"Native tab mute is unavailable.");return;}
+                Reply(id,true,muted?L"{\"muted\":true}":L"{\"muted\":false}");
             }
             else if(operation==L"select"){active_=token;Resize();Reply(id,true,L"{}");}
             else if(operation==L"close")
             {
+                if(fullscreen_&&active_==token&&fullscreenRequest_)fullscreenRequest_(false);
                 tab->pending.clear();tab->controller->Close();tabs_.erase(found);
                 if(active_==token)active_=tabs_.empty()?L"":tabs_.begin()->first;
                 Resize();Reply(id,true,L"{}");
@@ -483,6 +535,17 @@ namespace native_browser
                     controller->put_IsVisible(FALSE);
                     if(FAILED(controller->get_CoreWebView2(&tab->view))||!tab->view)
                     {controller->Close();Error(id,L"Native browser tab unavailable.");return S_OK;}
+                    EventRegistrationToken accelerator{};
+                    controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                        [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT
+                        {
+                            if(!fullscreen_||closed_)return S_OK;
+                            COREWEBVIEW2_KEY_EVENT_KIND kind{};UINT key=0;
+                            args->get_KeyEventKind(&kind);args->get_VirtualKey(&key);
+                            if(key==VK_ESCAPE&&(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN))
+                            {args->put_Handled(TRUE);PostMessageW(owner_,kExitFullscreenMessage,0,0);}
+                            return S_OK;
+                        }).Get(),&accelerator);
                     Configure(tab);
                     tabs_.emplace(token,tab);active_=token;Resize();
                     Reply(id,true,L"{}");return S_OK;
@@ -565,7 +628,8 @@ namespace native_browser
         ComPtr<ICoreWebView2> chat_;
         ComPtr<ICoreWebView2Environment> environment_;
         EventRegistrationToken messageToken_{},chatNavigationToken_{};
-        bool heartbeatSeen_=false;
+        bool heartbeatSeen_=false,fullscreen_=false;
+        std::function<void(bool)> fullscreenRequest_;
         ULONGLONG lastHeartbeat_=0;
         bool installed_=false,closed_=false,creating_=false,shown_=false;
         RECT bounds_{};

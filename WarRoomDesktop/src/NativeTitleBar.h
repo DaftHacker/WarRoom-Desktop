@@ -63,6 +63,12 @@ namespace desktop_title
             Layout();
         }
 
+        void SetVisible(bool visible)
+        {
+            for(HWND button:buttons_)if(button)ShowWindow(button,visible?SW_SHOWNA:SW_HIDE);
+            if(visible)Layout();
+        }
+
         void Layout()
         {
             if(!owner_)return;
