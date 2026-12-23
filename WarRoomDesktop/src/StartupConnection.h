@@ -176,10 +176,15 @@ button{font:inherit;color:inherit;cursor:pointer}
 #desktop-window-chrome .desktop-restore-glyph{display:none}
 #desktop-window-chrome[data-window-state="maximized"] .desktop-maximize-glyph{display:none}
 #desktop-window-chrome[data-window-state="maximized"] .desktop-restore-glyph{display:block}
-html[data-warroom-desktop-chrome] .connection-overlay{top:var(--desktop-chrome-height)!important}
-</style></head><body>
+/* The scrim spans the entire window behind the transparent title controls.
+   Padding, not a different overlay origin, keeps the card centered below them. */
 )wrhtml";
-        html+= LR"wrhtml(<header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
+        html+= LR"wrhtml(html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-top:calc(22px + var(--desktop-chrome-height))}
+.connection-overlay[data-state="loading"] .connection-card{width:auto;padding:0;border:0;background:transparent;box-shadow:none}
+.connection-overlay[data-state="loading"] .connection-spinner{width:96px;height:96px;flex:0 0 96px}
+.connection-overlay[data-state="loading"] :is(.connection-copy,.connection-state){display:none}
+</style></head><body>
+<header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
   <span class="desktop-chrome-spacer" aria-hidden="true"></span>
   <div class="desktop-window-buttons">
     <button id="desktop-window-minimize" data-chrome="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12"/></svg></button>
@@ -223,7 +228,8 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:var(--desktop-chrome-h
     }
   });
   for(const button of header.querySelectorAll("button[data-chrome]"))
-    button.addEventListener("click",event=>{if(event.isTrusted&&acknowledged)send(button.dataset.chrome)});
+)wrhtml";
+        html+= LR"wrhtml(    button.addEventListener("click",event=>{if(event.isTrusted&&acknowledged)send(button.dataset.chrome)});
   send("probe");
 })();
 </script>

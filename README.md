@@ -122,6 +122,12 @@ The initial disconnected screen mirrors the current Classic WebUI background,
 connection overlay and spinner, with the same transparent HTML header and
 caption glyphs. The offline page uses the default palette until the trusted
 WebUI is connected; it does not need access to user theme preferences.
+A native spinner paints immediately on the continuous Classic background
+while the first WebView initializes and navigates. The visible native window
+controls remain usable throughout. A healthy backend that is still starting
+keeps a spinner-only screen; an unavailable backend displays the reconnect
+card. The offline overlay scrim covers the entire window behind the
+transparent controls (padding keeps the card below the title strip).
 Both the HTML and fallback native header are a continuous background, with
 no visible app name, logo or divider, and just the three caption controls.
 The system window title and icon remain available to the taskbar.

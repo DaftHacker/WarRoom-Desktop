@@ -16,6 +16,7 @@
 #include <iterator>
 #include <future>
 #include <chrono>
+#include <cmath>
 #include <string>
 
 using Microsoft::WRL::Callback;
@@ -213,6 +214,7 @@ public:
         UpdateWindow(hwnd_);
         InitializeWebView();
         SetTimer(hwnd_, 1, 250, nullptr);
+        SetTimer(hwnd_, 2, 33, nullptr);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
@@ -322,7 +324,7 @@ private:
             }
             if(PtInRect(&client,pt))
             {
-                if(!htmlChromeReady_&&pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
+                if((startupPlaceholder_||!htmlChromeReady_)&&pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
                 return HTCLIENT;
             }
             return DefWindowProcW(hwnd_,message,wParam,lParam);
@@ -334,6 +336,7 @@ private:
             HDC dc=BeginPaint(hwnd_,&paint);
             RECT client{};GetClientRect(hwnd_,&client);
             if(fullscreen_)desktop_title::Fill(dc,client,RGB(0,0,0));
+            else if(startupPlaceholder_)PaintStartupPlaceholder(dc,client);
             else if(htmlChromeReady_)desktop_title::Fill(dc,client,titleBar_.FrameBackground());
             else titleBar_.Paint(dc,client);
             EndPaint(hwnd_,&paint);
@@ -376,6 +379,7 @@ private:
 
         case WM_TIMER:
             if(wParam==1){ browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();return 0; }
+            if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(hwnd_,&area,FALSE);}return 0;}
             break;
 
         case WM_MOVE:
@@ -410,7 +414,7 @@ private:
             return 0;
 
         case WM_DESTROY:
-            KillTimer(hwnd_,1);
+            KillTimer(hwnd_,1);KillTimer(hwnd_,2);
             browserPane_.Shutdown();
             resizeZones_.Shutdown();
             if (webViewController_)
@@ -456,6 +460,8 @@ private:
                                 }
 
                                 webViewController_ = controller;
+                                // Keep the immediate native placeholder on screen while WebView2 loads.
+                                webViewController_->put_IsVisible(FALSE);
                                 const HRESULT webViewResult = webViewController_->get_CoreWebView2(&webView_);
                                 if (FAILED(webViewResult) || !webView_)
                                 {
@@ -509,6 +515,62 @@ private:
         return chromeRegionsEnabled_==enabled;
     }
 
+    RECT StartupSpinnerArea(const RECT& client)const
+    {
+        const int maxSize=desktop_title::Scale(96,GetDpiForWindow(hwnd_));
+        const int available=std::max(0L,std::min(client.right-client.left,client.bottom-client.top-titleBar_.Height()));
+        const int radius=std::min(maxSize/2,available/2);
+        const LONG cx=(client.left+client.right)/2;
+        const LONG cy=(client.top+titleBar_.Height()+client.bottom)/2;
+        return RECT{cx-radius,cy-radius,cx+radius,cy+radius};
+    }
+
+    void PaintStartupPlaceholder(HDC dc,const RECT& client)
+    {
+        // A single continuous Classic background behind both the native
+        // controls and spinner, painted even before any WebView exists.
+        const COLORREF bg=titleBar_.FrameBackground(),accent=titleBar_.FrameAccent();
+        desktop_title::Fill(dc,client,bg);
+        RECT area=StartupSpinnerArea(client);
+        const int stroke=std::max(1,desktop_title::Scale(5,GetDpiForWindow(hwnd_)));
+        InflateRect(&area,-stroke,-stroke);
+        if(area.right<=area.left||area.bottom<=area.top)return;
+        HPEN track=CreatePen(PS_SOLID,stroke,desktop_title::Mix(bg,accent,19));
+        HPEN active=CreatePen(PS_SOLID,stroke,accent);
+        if(track&&active)
+        {
+            const HGDIOBJ oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            const HGDIOBJ oldPen=SelectObject(dc,track);
+            Ellipse(dc,area.left,area.top,area.right,area.bottom);
+            SelectObject(dc,active);
+            constexpr double pi=3.14159265358979323846;
+            BOOL animations=TRUE;
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+            const ULONGLONG period=animations?820:2500;
+            const double angle=2*pi*static_cast<double>(GetTickCount64()%period)/static_cast<double>(period);
+            const double cx=(area.left+area.right)/2.0,cy=(area.top+area.bottom)/2.0;
+            const double radius=(area.right-area.left)/2.0;
+            auto point=[&](double a){return POINT{static_cast<LONG>(cx+radius*std::cos(a)),static_cast<LONG>(cy+radius*std::sin(a))};};
+            const POINT start=point(angle+pi*.70),end=point(angle);
+            Arc(dc,area.left,area.top,area.right,area.bottom,start.x,start.y,end.x,end.y);
+            SelectObject(dc,oldPen);SelectObject(dc,oldBrush);
+        }
+        if(track)DeleteObject(track);
+        if(active)DeleteObject(active);
+    }
+
+    void SetStartupPlaceholder(bool active)
+    {
+        if(startupPlaceholder_==active)return;
+        startupPlaceholder_=active;
+        if(active)SetTimer(hwnd_,2,33,nullptr);else KillTimer(hwnd_,2);
+        if(webViewController_)webViewController_->put_IsVisible(active?FALSE:TRUE);
+        if(!fullscreen_)titleBar_.SetVisible(active||!htmlChromeReady_);
+        ResizeWebView();
+        InvalidateRect(hwnd_,nullptr,FALSE);
+        if(active)UpdateWindow(hwnd_);
+    }
+
     void SetHtmlChromeActive(bool active)
     {
         if(htmlChromeReady_==active)return;
@@ -516,7 +578,7 @@ private:
         // Refresh the real DWM outline as the reserved native caption
         // becomes full-bleed HTML chrome, even if the color did not change.
         dwmBorder_=CLR_INVALID;dwmCorners_=DWMWCP_DEFAULT;
-        if(!fullscreen_)titleBar_.SetVisible(!active);
+        if(!fullscreen_)titleBar_.SetVisible(startupPlaceholder_||!active);
         ResizeWebView();
     }
 
@@ -646,7 +708,16 @@ private:
     void InstallConnectionHandlers()
     {
         localBackend_=native_browser::LocalOrigin(native_browser::Origin(startUrl_));
-        if(!localBackend_)return;
+        if(!localBackend_)
+        {
+            // Non-loopback configurations have no privileged host bridge.
+            EventRegistrationToken token{};
+            webView_->add_NavigationCompleted(
+                Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                    [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs*)->HRESULT
+                    {SetStartupPlaceholder(false);return S_OK;}).Get(),&token);
+            return;
+        }
         offlineResourceReady_=InstallOfflineResource();
         EventRegistrationToken registration{};
         webView_->add_WebMessageReceived(
@@ -662,6 +733,10 @@ private:
                     CoTaskMemFree(source);
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
+                    // The offline script is at the end of the document; its
+                    // first probe can reveal even the legacy about:blank
+                    // fallback if NavigationCompleted is missing.
+                    if(localPage&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
                     if(((trusted&&!waitingForBackend_)||(localPage&&offlineResourceReady_))&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
                     if(trusted&&!waitingForBackend_&&message.size()<=80)
                     {
@@ -721,6 +796,9 @@ private:
                             ShowWaitingPage(waitingState_);
                             return S_OK;
                         }
+                        // First real document is ready: expose WebView2 rather
+                        // than its empty initialization surface.
+                        if(success&&chromeOfflineNavigation_)SetStartupPlaceholder(false);
                         if(chromeDocumentLoaded_&&!chromePendingProbe_.empty())OfferHtmlChrome(chromePendingProbe_);
                         else if(offlineResourceReady_&&OfflineSource(CurrentChatSource()))
                             OfferHtmlChrome(offlineUrl_);
@@ -728,7 +806,7 @@ private:
                     }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
                     webUiNavigation_=0;
-                    if(success){waitingForBackend_=false;waitingPageShown_=false;return S_OK;}
+                    if(success){waitingForBackend_=false;waitingPageShown_=false;SetStartupPlaceholder(false);return S_OK;}
                     COREWEBVIEW2_WEB_ERROR_STATUS error{};
                     args->get_WebErrorStatus(&error);
                     if(error==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;
@@ -743,6 +821,7 @@ private:
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
         waitingState_=state;waitingPageShown_=true;
         titleBar_.DefaultTheme();SyncDwmColors();
+        SetStartupPlaceholder(true);
         SetChromeRegions(true);
         const auto page=startup_connection::Page(state);
         offlineResponseServed_=false;
@@ -761,6 +840,7 @@ private:
     void OpenWebUi()
     {
         if(!webView_)return;
+        SetStartupPlaceholder(true);
         waitingForBackend_=false;
         waitingPageShown_=false;
         offlineUrl_.clear();offlineHtml_.clear();offlineResponseServed_=false;
@@ -783,7 +863,10 @@ private:
             auto state=startup_connection::State::Offline;
             try{state=probe_.get();}catch(...){}
             if(state==startup_connection::State::Ready){OpenWebUi();return;}
-            ShowWaitingPage(state);
+            // A reachable server still initializing is a healthy startup,
+            // not a disconnect. Keep the spinner until the actual UI is ready.
+            if(state==startup_connection::State::Starting&&!waitingPageShown_)SetStartupPlaceholder(true);
+            else ShowWaitingPage(state);
             nextProbe_=GetTickCount64()+1500;
         }
         if(GetTickCount64()<nextProbe_)return;
@@ -892,7 +975,7 @@ private:
                     {args->put_Handled(TRUE);PostMessageW(hwnd_,native_browser::kExitFullscreenMessage,0,0);}
                     return S_OK;
                 }).Get(),&accelerator);
-            webViewController_->put_IsVisible(TRUE);
+            webViewController_->put_IsVisible(startupPlaceholder_?FALSE:TRUE);
         }
     }
 
@@ -946,7 +1029,7 @@ private:
         const bool overlay=htmlChromeReady_&&resizeZones_.Available();
         const int side=overlay?0:FrameX(),edge=overlay?0:FrameY();
         titleBar_.SetFrameInsets(side,edge);
-        if(!fullscreen_&&!htmlChromeReady_)titleBar_.Layout();
+        if(!fullscreen_&&(startupPlaceholder_||!htmlChromeReady_))titleBar_.Layout();
         if(!webViewController_)return;
         RECT bounds{};
         if(GetClientRect(hwnd_,&bounds))
@@ -986,6 +1069,7 @@ private:
     bool comInitialized_ = false;
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
+    bool startupPlaceholder_=true;
     bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
     bool offlineResourceReady_=false,offlineResponseServed_=false,chromeOfflineNavigation_=false;
     std::wstring offlineUrl_,offlineHtml_;
