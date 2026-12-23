@@ -136,6 +136,11 @@ transparent controls (padding keeps the card below the title strip).
 Both the HTML and fallback native header are a continuous background, with
 no visible app name, logo or divider, and just the three caption controls.
 The system window title and icon remain available to the taskbar.
+The immediate native loading controls use the same 40px title strip, three
+42px buttons, centered 12px SVG-equivalent glyphs, square-cap strokes and
+hover palette as the HTML controls. Fractional-DPI rounding uses shared
+button boundaries; the glyphs are antialiased into an opaque bitmap.
+The startup caption uses the same full-bleed resize zones where available.
 Older WebUIs or runtimes without this capability retain the native owner-drawn
 caption so users always have minimize, maximize/restore and close controls.
 

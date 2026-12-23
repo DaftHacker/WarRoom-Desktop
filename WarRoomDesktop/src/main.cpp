@@ -278,6 +278,7 @@ public:
         placementTracking_=true;
         titleBar_.Install(hwnd_);
         resizeZones_.Install(hwnd_);
+        ResizeWebView();
         SyncDwmColors();SyncDwmCorners();
         SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : (hasPlacement?SW_SHOWNORMAL:showCommand));
@@ -1225,14 +1226,14 @@ private:
     {
         if(fullscreen_||IsZoomed(hwnd_))return 0;
         const UINT dpi=GetDpiForWindow(hwnd_);
-        if(htmlChromeReady_&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
+        if((htmlChromeReady_||startupPlaceholder_)&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
         return GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
     }
     int FrameY() const
     {
         if(fullscreen_||IsZoomed(hwnd_))return 0;
         const UINT dpi=GetDpiForWindow(hwnd_);
-        if(htmlChromeReady_&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
+        if((htmlChromeReady_||startupPlaceholder_)&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
         return GetSystemMetricsForDpi(SM_CYSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
     }
 
@@ -1246,10 +1247,11 @@ private:
         if(!hwnd_)return;
         SyncDwmCorners();SyncDwmColors();
         RECT client{};GetClientRect(hwnd_,&client);
-        resizeZones_.Layout(client,GetDpiForWindow(hwnd_),htmlChromeReady_&&!fullscreen_&&!IsZoomed(hwnd_)&&!IsIconic(hwnd_));
-        // HTML chrome fills the whole client. Keep the old reserved margin
-        // only if the layered native resize affordance cannot be created.
-        const bool overlay=htmlChromeReady_&&resizeZones_.Available();
+        resizeZones_.Layout(client,GetDpiForWindow(hwnd_),(htmlChromeReady_||startupPlaceholder_)&&!fullscreen_&&!IsZoomed(hwnd_)&&!IsIconic(hwnd_));
+        // HTML chrome and the immediate native startup screen fill the
+        // whole client. Keep the old reserved margin if the layered resize
+        // affordance is unavailable or an older WebUI needs native fallback.
+        const bool overlay=(htmlChromeReady_||startupPlaceholder_)&&resizeZones_.Available();
         const int side=overlay?0:FrameX(),edge=overlay?0:FrameY();
         titleBar_.SetFrameInsets(side,edge);
         if(!fullscreen_&&(startupPlaceholder_||!htmlChromeReady_))titleBar_.Layout();

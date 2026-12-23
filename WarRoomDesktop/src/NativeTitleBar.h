@@ -2,6 +2,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -46,7 +49,7 @@ namespace desktop_title
         UINT Dpi()const {return owner_?GetDpiForWindow(owner_):96;}
         int CaptionHeight()const{return Scale(40,Dpi());}
         int Height()const{return CaptionHeight()+topInset_;}
-        int ButtonWidth(const RECT& client)const{return static_cast<int>(std::min(static_cast<LONG>(Scale(42,Dpi())),std::max(0L,client.right-2*sideInset_)/3));}
+        int ButtonStripWidth(const RECT& client)const{return static_cast<int>(std::min(static_cast<LONG>(Scale(126,Dpi())),std::max(0L,client.right-2*sideInset_)));}
         void SetFrameInsets(int side,int top){sideInset_=std::max(0,side);topInset_=std::max(0,top);}
 
         void Install(HWND owner)
@@ -75,12 +78,17 @@ namespace desktop_title
         {
             if(!owner_)return;
             RECT rect{};GetClientRect(owner_,&rect);
-            const int width=ButtonWidth(rect);
+            const int groupWidth=ButtonStripWidth(rect);
             const LONG top=std::min(rect.bottom,static_cast<LONG>(topInset_));
             const int height=static_cast<int>(std::max(0L,std::min(rect.bottom-top,static_cast<LONG>(CaptionHeight()))));
+            // Round shared boundaries instead of three independently
+            // rounded widths; 125% DPI then matches CSS's 126px group.
             for(int i=0;i<3;++i)if(buttons_[i])
-                SetWindowPos(buttons_[i],nullptr,std::max(static_cast<LONG>(sideInset_),rect.right-sideInset_-(3-i)*width),
-                    top,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+            {
+                const int offset=MulDiv(groupWidth,3-i,3),next=MulDiv(groupWidth,2-i,3);
+                SetWindowPos(buttons_[i],nullptr,rect.right-sideInset_-offset,top,
+                    offset-next,height,SWP_NOZORDER|SWP_NOACTIVATE);
+            }
             if(buttons_[1])
             {
                 const wchar_t* name=IsZoomed(owner_)?L"Restore":L"Maximize";
@@ -94,7 +102,7 @@ namespace desktop_title
         {
             if(!owner_)return false;
             RECT client{};GetClientRect(owner_,&client);
-            return pt.y>=topInset_&&pt.y<Height()&&pt.x>=client.right-sideInset_-3*ButtonWidth(client)&&pt.x<client.right-sideInset_;
+            return pt.y>=topInset_&&pt.y<Height()&&pt.x>=client.right-sideInset_-ButtonStripWidth(client)&&pt.x<client.right-sideInset_;
         }
 
         bool ApplyTheme(const std::vector<std::wstring>& fields)
@@ -142,37 +150,80 @@ namespace desktop_title
             if(highlighted)
             {
                 if(HighContrast()){bg=GetSysColor(COLOR_HIGHLIGHT);fg=GetSysColor(COLOR_HIGHLIGHTTEXT);}
-                else if(close){bg=pressed?RGB(166,28,40):RGB(196,43,55);fg=RGB(255,255,255);}
-                else bg=Mix(bg,Accent(),pressed?35:20);
+                else if(close){bg=RGB(196,43,28);fg=RGB(255,255,255);}
+                else bg=Mix(bg,fg,13);
             }
-            Fill(item->hDC,item->rcItem,bg);
-            const int x=(item->rcItem.left+item->rcItem.right)/2;
-            const int y=(item->rcItem.top+item->rcItem.bottom)/2;
-            const int d=std::max(4,Scale(5,Dpi())),offset=std::max(2,Scale(3,Dpi()));
-            HPEN pen=CreatePen(PS_SOLID,std::max(1,Scale(1,Dpi())),fg);
-            if(pen)
+            // Match the connected and offline HTML SVGs exactly: a 16-unit
+            // viewBox rendered at 12 CSS px, with 1.3-unit square-cap strokes.
+            // Supersampled union coverage gives antialiasing without GDI's
+            // chunky integer-sized lines or double-painted intersections.
+            struct Stroke {float x1,y1,ux,uy,length;};
+            std::array<Stroke,8> strokes{};
+            size_t strokeCount=0;
+            auto add=[&](float x1,float y1,float x2,float y2){
+                const float dx=x2-x1,dy=y2-y1,length=std::sqrt(dx*dx+dy*dy);
+                strokes[strokeCount++]={x1,y1,dx/length,dy/length,length};};
+            auto rectangle=[&](float x1,float y1,float x2,float y2){
+                add(x1,y1,x2,y1);add(x2,y1,x2,y2);add(x2,y2,x1,y2);add(x1,y2,x1,y1);};
+            if(item->CtlID==MinimizeId)add(2,8,14,8); // M2 8h12
+            else if(close){add(3,3,13,13);add(13,3,3,13);}
+            else if(IsZoomed(owner_))
             {
-                const auto oldPen=SelectObject(item->hDC,pen);
-                const auto oldBrush=SelectObject(item->hDC,GetStockObject(NULL_BRUSH));
-                auto line=[&](int x1,int y1,int x2,int y2){
-                    MoveToEx(item->hDC,x1,y1,nullptr);LineTo(item->hDC,x2,y2);};
-                if(item->CtlID==MinimizeId)line(x-d,y+offset,x+d+1,y+offset);
-                else if(close){line(x-d,y-d,x+d+1,y+d+1);line(x+d,y-d,x-d-1,y+d+1);}
-                else if(IsZoomed(owner_))
+                // M5 4V2.5h8.5V11H12M2.5 5.5H10.5V13.5H2.5z
+                add(5,4,5,2.5f);add(5,2.5f,13.5f,2.5f);
+                add(13.5f,2.5f,13.5f,11);add(13.5f,11,12,11);
+                rectangle(2.5f,5.5f,10.5f,13.5f);
+            }
+            else rectangle(2.5f,2.5f,13.5f,13.5f);
+            const int width=item->rcItem.right-item->rcItem.left,height=item->rcItem.bottom-item->rcItem.top;
+            if(width<=0||height<=0)return true;
+            const float scale=(Dpi()?Dpi():96)/96.0f;
+            const float glyph=std::min({12.0f*scale,static_cast<float>(width),static_cast<float>(height)});
+            const float unit=glyph/16.0f,left=(width-glyph)/2.0f,top=(height-glyph)/2.0f;
+            constexpr float halfStroke=.65f;
+            auto covered=[&](float x,float y){
+                for(size_t i=0;i<strokeCount;++i)
                 {
-                    line(x-d+offset,y-d-offset,x+d+offset,y-d-offset);
-                    line(x+d+offset,y-d-offset,x+d+offset,y+d-offset+1);
-                    Rectangle(item->hDC,x-d,y-d,x+d+1,y+d+1);
+                    const auto& segment=strokes[i];
+                    const float px=x-segment.x1,py=y-segment.y1;
+                    const float along=px*segment.ux+py*segment.uy;
+                    const float across=px*segment.uy-py*segment.ux;
+                    if(along>=-halfStroke&&along<=segment.length+halfStroke&&std::abs(across)<=halfStroke)return true;
                 }
-                else Rectangle(item->hDC,x-d,y-d,x+d+1,y+d+1);
-                SelectObject(item->hDC,oldBrush);SelectObject(item->hDC,oldPen);DeleteObject(pen);
-            }
-            if(item->itemState&ODS_FOCUS)
+                return false;
+            };
+            auto pixel=[](COLORREF color){return (static_cast<std::uint32_t>(GetRValue(color))<<16)|
+                (static_cast<std::uint32_t>(GetGValue(color))<<8)|GetBValue(color);};
+            std::vector<std::uint32_t> frame(static_cast<size_t>(width)*height,pixel(bg));
+            constexpr int samples=8;
+            const int x0=std::max(0,static_cast<int>(std::floor(left)));
+            const int y0=std::max(0,static_cast<int>(std::floor(top)));
+            const int x1=std::min(width,static_cast<int>(std::ceil(left+glyph)));
+            const int y1=std::min(height,static_cast<int>(std::ceil(top+glyph)));
+            for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
             {
-                RECT focus=item->rcItem;InflateRect(&focus,-Scale(3,Dpi()),-Scale(3,Dpi()));
-                HBRUSH brush=CreateSolidBrush(close&&highlighted?fg:Accent());
-                if(brush){FrameRect(item->hDC,&focus,brush);DeleteObject(brush);}
+                int hits=0;
+                for(int sy=0;sy<samples;++sy)for(int sx=0;sx<samples;++sx)
+                    if(covered((x+(sx+.5f)/samples-left)/unit,(y+(sy+.5f)/samples-top)/unit))++hits;
+                if(hits)frame[static_cast<size_t>(y)*width+x]=pixel(Mix(bg,fg,static_cast<unsigned>((hits*100+32)/64)));
             }
+            // Same inset outline as :focus-visible. Keep native keyboard
+            // accessibility and obey Windows' current focus-cue preference.
+            if((item->itemState&ODS_FOCUS)&&!(item->itemState&ODS_NOFOCUSRECT)&&
+               !(SendMessageW(item->hwndItem,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS))
+            {
+                const int inset=std::max(1,Scale(1,Dpi())),thickness=std::max(1,Scale(1,Dpi()));
+                const auto color=pixel(Accent());
+                for(int y=inset;y<height-inset;++y)for(int x=inset;x<width-inset;++x)
+                    if(x<inset+thickness||x>=width-inset-thickness||y<inset+thickness||y>=height-inset-thickness)
+                        frame[static_cast<size_t>(y)*width+x]=color;
+            }
+            BITMAPINFO bitmap{};
+            bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+            bitmap.bmiHeader.biWidth=width;bitmap.bmiHeader.biHeight=-height;
+            bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
+            SetDIBitsToDevice(item->hDC,item->rcItem.left,item->rcItem.top,width,height,0,0,0,height,
+                frame.data(),&bitmap,DIB_RGB_COLORS);
             return true;
         }
 
