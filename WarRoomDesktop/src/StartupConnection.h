@@ -129,21 +129,20 @@ namespace startup_connection
 }
 .connection-retry{display:block;margin:8px auto 0;padding:6px 12px;color:#9eb0cb;background:#132744;border:1px solid rgba(133,169,215,.28);border-radius:7px;font:inherit;font-size:12px;cursor:pointer}
 .connection-retry:focus-visible{outline:2px solid #58aaff;outline-offset:2px}
-.desktop-chrome{position:fixed;inset:0 0 auto;height:30px;display:flex;align-items:center;gap:0;padding:0 0 0 10px;z-index:12001;background:transparent;color:inherit;border-bottom:1px solid rgba(133,169,215,.18);user-select:none;-webkit-app-region:drag;app-region:drag}
+.desktop-chrome{position:fixed;inset:0 0 auto;height:40px;display:flex;align-items:center;gap:0;padding:0;z-index:12001;background:transparent;color:inherit;user-select:none;-webkit-app-region:drag;app-region:drag}
 .desktop-chrome[hidden]{display:none!important}
-.desktop-chrome-title{font-size:13px;font-weight:600;white-space:nowrap;margin-right:8px}
 .desktop-chrome-spacer{flex:1;min-width:0}
-.desktop-chrome button{display:grid;place-items:center;width:42px;height:29px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;cursor:pointer;outline:none;-webkit-app-region:no-drag;app-region:no-drag}
+.desktop-chrome button{display:grid;place-items:center;width:42px;height:40px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:inherit;cursor:pointer;outline:none;-webkit-app-region:no-drag;app-region:no-drag}
 .desktop-chrome button svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.2;pointer-events:none}
 .desktop-chrome button:hover{background:rgba(158,176,203,.14)}
 .desktop-chrome button[data-chrome="close"]:hover{background:#c42b37;color:#fff}
 .desktop-chrome button:focus-visible{outline:1px solid #58aaff;outline-offset:-2px}
 .desktop-chrome .restore-icon,.desktop-chrome[data-maximized="true"] .maximize-icon{display:none}
 .desktop-chrome[data-maximized="true"] .restore-icon{display:block}
-body.desktop-chrome-active .connection-overlay{padding-top:52px}
+body.desktop-chrome-active .connection-overlay{padding-top:62px}
 </style></head><body>
 <header class="desktop-chrome" id="desktop-chrome" hidden aria-label="WarRoom window">
-  <span class="desktop-chrome-title">WarRoom</span><span class="desktop-chrome-spacer"></span>
+  <span class="desktop-chrome-spacer" aria-hidden="true"></span>
   <button type="button" data-chrome="minimize" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 8h8"/></svg></button>
   <button type="button" data-chrome="toggle_maximize" id="desktop-maximize" title="Maximize" aria-label="Maximize"><svg class="maximize-icon" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8"/></svg><svg class="restore-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2h6v6M2 4h6v6H2z"/></svg></button>
   <button type="button" data-chrome="close" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 2 8 8M10 2l-8 8"/></svg></button>

@@ -116,9 +116,12 @@ WebView2 uses the installed Microsoft Edge WebView2 Runtime to render pages. The
 The Windows C++ host owns window placement, resize hit testing, taskbar identity,
 four-corner DWM rounding, and native caption actions. For a trusted loopback
 WarRoom WebUI, it enables WebView2 Settings9 nonclient-region support before
-navigation, allowing the actual 30 CSS-pixel WebUI header to use
+navigation, allowing the actual 40 CSS-pixel WebUI header to use
 `app-region: drag` and the controls to use `app-region: no-drag`.
 The initial disconnected screen contains the same transparent HTML header.
+Both the HTML and fallback native header are a continuous background, with
+no visible app name, logo or divider, and just the three caption controls.
+The system window title and icon remain available to the taskbar.
 Older WebUIs or runtimes without this capability retain the native owner-drawn
 caption so users always have minimize, maximize/restore and close controls.
 
@@ -151,9 +154,10 @@ logically visible behind it.
 The loopback WebUI can still send
 `WR_NATIVE_BROWSER/1\ttheme\t#RRGGBB\t#RRGGBB\t#RRGGBB` (background,
 text, accent), optionally followed by the divider color. The native fallback,
-resize margins and border follow the actual theme. A one-pixel themed nonclient
-border provides DWM's standard rounding hint on restored windows; maximized,
-snapped and fullscreen windows retain Windows' edge-to-edge behavior.
+resize margins and border follow the actual theme. The restored window uses
+its existing one-pixel nonclient outline in the exact theme accent color and
+keeps DWM's standard rounding. Maximized and fullscreen modes suppress the
+outline to preserve edge-to-edge content.
 
 ## Native browser fullscreen and mute
 

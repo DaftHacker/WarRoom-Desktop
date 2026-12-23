@@ -792,7 +792,11 @@ private:
     void SyncDwmColors()
     {
         const COLORREF background=titleBar_.FrameBackground(),text=titleBar_.FrameText();
-        if(dwmBackground_!=background){DwmSetWindowAttribute(hwnd_,DWMWA_CAPTION_COLOR,&background,sizeof(background));DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&background,sizeof(background));dwmBackground_=background;}
+        if(dwmBackground_!=background){DwmSetWindowAttribute(hwnd_,DWMWA_CAPTION_COLOR,&background,sizeof(background));dwmBackground_=background;}
+        // Keep the exact theme accent on the thin restored-window outline.
+        // Suppress it in edge-to-edge modes; DWM retains standard rounding.
+        const COLORREF border=fullscreen_||IsZoomed(hwnd_)?static_cast<COLORREF>(0xFFFFFFFEu):titleBar_.FrameAccent(); // DWMWA_COLOR_NONE
+        if(dwmBorder_!=border&&SUCCEEDED(DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&border,sizeof(border))))dwmBorder_=border;
         if(dwmText_!=text){DwmSetWindowAttribute(hwnd_,DWMWA_TEXT_COLOR,&text,sizeof(text));dwmText_=text;}
     }
 
@@ -827,7 +831,7 @@ private:
     void ResizeWebView()
     {
         if(!hwnd_)return;
-        SyncDwmCorners();
+        SyncDwmCorners();SyncDwmColors();
         RECT client{};GetClientRect(hwnd_,&client);
         resizeZones_.Layout(client,GetDpiForWindow(hwnd_),htmlChromeReady_&&!fullscreen_&&!IsZoomed(hwnd_)&&!IsIconic(hwnd_));
         // HTML chrome fills the whole client. Keep the old reserved margin
@@ -890,7 +894,7 @@ private:
     WINDOWPLACEMENT fullscreenPlacement_{sizeof(WINDOWPLACEMENT)};
     RECT fullscreenWindowRect_{};
     LONG_PTR fullscreenStyle_=0;
-    COLORREF dwmBackground_=CLR_INVALID,dwmText_=CLR_INVALID;
+    COLORREF dwmBackground_=CLR_INVALID,dwmText_=CLR_INVALID,dwmBorder_=CLR_INVALID;
     DWM_WINDOW_CORNER_PREFERENCE dwmCorners_=DWMWCP_DEFAULT;
     desktop_resize::Zones resizeZones_;
     desktop_title::Bar titleBar_;
