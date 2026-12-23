@@ -513,6 +513,9 @@ private:
     {
         if(htmlChromeReady_==active)return;
         htmlChromeReady_=active;lastChromeMaximized_=-1;
+        // Refresh the real DWM outline as the reserved native caption
+        // becomes full-bleed HTML chrome, even if the color did not change.
+        dwmBorder_=CLR_INVALID;dwmCorners_=DWMWCP_DEFAULT;
         if(!fullscreen_)titleBar_.SetVisible(!active);
         ResizeWebView();
     }
@@ -527,10 +530,27 @@ private:
                                                   L"WR_DESKTOP_CHROME/1\tstate\tnormal");
     }
 
+    // A unique URL served only by this primary WebView identifies the
+    // host-owned offline document. Never accept arbitrary about:blank pages.
+    bool OfflineSource(const std::wstring& source)const
+    {
+        return waitingForBackend_&&waitingPageShown_&&!offlineUrl_.empty()&&source==offlineUrl_;
+    }
+
+    bool ChromeDocumentAvailable(const std::wstring& source)const
+    {
+        if(!chromeRegionsEnabled_||CurrentChatSource()!=source||
+           (OfflineSource(source)&&!offlineResourceReady_))return false;
+        // A message from the exact in-memory document implies its content
+        // is already loaded. Do not depend on NavigationCompleted ordering
+        // for this page (especially the very first WebView navigation).
+        if(offlineResourceReady_&&offlineResponseServed_&&OfflineSource(source))return true;
+        return chromeDocumentLoaded_&&chromeRegionsForNavigation_;
+    }
+
     void OfferHtmlChrome(const std::wstring& source)
     {
-        if(!chromeDocumentLoaded_||!chromeRegionsForNavigation_||
-           !chromeRegionsEnabled_||CurrentChatSource()!=source)return;
+        if(!ChromeDocumentAvailable(source))return;
         chromeOfferSource_=source;
         webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tavailable");
     }
@@ -545,15 +565,11 @@ private:
         const auto& command=fields[1];
         if(command==L"probe")
         {
-            if(chromeRegionsForNavigation_&&chromeRegionsEnabled_)
-            {
-                if(chromeDocumentLoaded_)OfferHtmlChrome(source);
-                else chromePendingProbe_=source;
-            }
+            if(ChromeDocumentAvailable(source))OfferHtmlChrome(source);
+            else if(chromeRegionsForNavigation_&&chromeRegionsEnabled_)chromePendingProbe_=source;
             return true;
         }
-        if(!chromeDocumentLoaded_||!chromeRegionsForNavigation_||
-           !chromeRegionsEnabled_||chromeOfferSource_!=source)return true;
+        if(!ChromeDocumentAvailable(source)||chromeOfferSource_!=source)return true;
         if(command==L"ready")
         {
             SetHtmlChromeActive(true);ReportChromeState(true);return true;
@@ -568,10 +584,70 @@ private:
         return true;
     }
 
+    bool InstallOfflineResource()
+    {
+        // This reserved name never needs DNS or a server. The WebView serves
+        // the host-owned document from memory and rejects all other requests.
+        const wchar_t* filter=L"https://warroom-startup.invalid/*";
+        if(FAILED(webView_->AddWebResourceRequestedFilter(filter,COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)))return false;
+        EventRegistrationToken token{};
+        const HRESULT hr=webView_->add_WebResourceRequested(
+            Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                [this](ICoreWebView2*,ICoreWebView2WebResourceRequestedEventArgs* args)->HRESULT
+                {
+                    ComPtr<ICoreWebView2WebResourceRequest> request;
+                    LPWSTR raw=nullptr;
+                    if(FAILED(args->get_Request(&request))||!request||
+                       FAILED(request->get_Uri(&raw))||!raw)return S_OK;
+                    const std::wstring uri(raw);CoTaskMemFree(raw);
+                    if(uri.rfind(L"https://warroom-startup.invalid/",0)!=0)return S_OK;
+                    ComPtr<ICoreWebView2WebResourceResponse> response;
+                    ComPtr<IStream> stream;
+                    bool valid=OfflineSource(uri)&&!offlineHtml_.empty();
+                    if(valid)
+                    {
+                        const int size=WideCharToMultiByte(CP_UTF8,0,offlineHtml_.data(),
+                            static_cast<int>(offlineHtml_.size()),nullptr,0,nullptr,nullptr);
+                        if(size>0&&SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)))
+                        {
+                            std::string body(static_cast<size_t>(size),'\0');
+                            ULONG written=0;LARGE_INTEGER zero{};
+                            valid=WideCharToMultiByte(CP_UTF8,0,offlineHtml_.data(),
+                                    static_cast<int>(offlineHtml_.size()),body.data(),size,nullptr,nullptr)==size&&
+                                SUCCEEDED(stream->Write(body.data(),static_cast<ULONG>(body.size()),&written))&&
+                                written==body.size()&&SUCCEEDED(stream->Seek(zero,STREAM_SEEK_SET,nullptr));
+                        }
+                        else valid=false;
+                    }
+                    HRESULT result=webViewEnvironment_->CreateWebResourceResponse(valid?stream.Get():nullptr,
+                        valid?200:404,valid?L"OK":L"Not Found",
+                        L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n",&response);
+                    if(FAILED(result)||!response||FAILED(args->put_Response(response.Get())))
+                    {
+                        // Do not fall through to an outbound request.
+                        webView_->Stop();return S_OK;
+                    }
+                    if(valid)offlineResponseServed_=true;
+                    return S_OK;
+                }).Get(),&token);
+        if(FAILED(hr)){webView_->RemoveWebResourceRequestedFilter(filter,COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);return false;}
+        return true;
+    }
+
+    std::wstring NewOfflineUrl()const
+    {
+        GUID id{};wchar_t value[40]{};
+        if(FAILED(CoCreateGuid(&id))||!StringFromGUID2(id,value,static_cast<int>(std::size(value))))return {};
+        // StringFromGUID2 wraps the GUID in braces, which a browser encodes.
+        std::wstring key(value);if(key.size()!=38)return {};
+        return L"https://warroom-startup.invalid/"+key.substr(1,key.size()-2);
+    }
+
     void InstallConnectionHandlers()
     {
         localBackend_=native_browser::LocalOrigin(native_browser::Origin(startUrl_));
         if(!localBackend_)return;
+        offlineResourceReady_=InstallOfflineResource();
         EventRegistrationToken registration{};
         webView_->add_WebMessageReceived(
             Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -581,11 +657,12 @@ private:
                     if(FAILED(args->get_Source(&source))||!source)return S_OK;
                     const std::wstring messageOrigin(source);
                     const bool trusted=native_browser::Origin(messageOrigin)==native_browser::Origin(startUrl_);
-                    const bool localPage=messageOrigin==L"about:blank"&&waitingForBackend_&&waitingPageShown_;
+                    const bool localPage=OfflineSource(messageOrigin)&&CurrentChatSource()==messageOrigin&&
+                        (!offlineResourceReady_||offlineResponseServed_);
                     CoTaskMemFree(source);
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
-                    if(((trusted&&!waitingForBackend_)||localPage)&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
+                    if(((trusted&&!waitingForBackend_)||(localPage&&offlineResourceReady_))&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
                     if(trusted&&!waitingForBackend_&&message.size()<=80)
                     {
                         if(titleBar_.ApplyTheme(native_browser::Split(message,L'\t')))
@@ -605,8 +682,15 @@ private:
                     if(FAILED(args->get_Uri(&raw))||!raw)return S_OK;
                     const std::wstring uri(raw);CoTaskMemFree(raw);
                     const bool local=native_browser::Origin(uri)==native_browser::Origin(startUrl_);
-                    const bool offline=uri==L"about:blank"&&waitingForBackend_&&waitingPageShown_;
+                    const bool offline=OfflineSource(uri);
+                    if(waitingForBackend_&&waitingPageShown_&&!offline)
+                    {
+                        // The startup document has no navigation affordance.
+                        // The host clears waiting state before opening the backend.
+                        args->put_Cancel(TRUE);return S_OK;
+                    }
                     args->get_NavigationId(&chromeNavigation_);
+                    chromeOfflineNavigation_=offline;
                     chromePendingProbe_.clear();chromeOfferSource_.clear();chromeDocumentLoaded_=false;
                     // Settings changes take effect at navigation. If an
                     // external document disabled the feature, don't promise
@@ -627,7 +711,19 @@ private:
                     if(chromeNavigation_&&id==chromeNavigation_)
                     {
                         chromeNavigation_=0;chromeDocumentLoaded_=success&&chromeRegionsForNavigation_;
+                        if(chromeOfflineNavigation_&&!success&&offlineResourceReady_&&waitingForBackend_)
+                        {
+                            // A genuine interception/navigation failure must
+                            // still leave an operable native fallback screen.
+                            offlineResourceReady_=false;waitingPageShown_=false;
+                            offlineUrl_.clear();offlineHtml_.clear();offlineResponseServed_=false;
+                            SetHtmlChromeActive(false);
+                            ShowWaitingPage(waitingState_);
+                            return S_OK;
+                        }
                         if(chromeDocumentLoaded_&&!chromePendingProbe_.empty())OfferHtmlChrome(chromePendingProbe_);
+                        else if(offlineResourceReady_&&OfflineSource(CurrentChatSource()))
+                            OfferHtmlChrome(offlineUrl_);
                         chromePendingProbe_.clear();
                     }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
@@ -649,7 +745,17 @@ private:
         titleBar_.DefaultTheme();SyncDwmColors();
         SetChromeRegions(true);
         const auto page=startup_connection::Page(state);
-        if(FAILED(webView_->NavigateToString(page.c_str())))waitingPageShown_=false;
+        offlineResponseServed_=false;
+        offlineUrl_=offlineResourceReady_?NewOfflineUrl():L"about:blank";
+        offlineHtml_=page;
+        // Unlike NavigateToString/about:blank, the normal HTTPS navigation
+        // applies Settings9 and has a real, exact, host-owned document URL.
+        // If interception cannot be installed, retain the old native fallback.
+        if(offlineUrl_.empty()||FAILED(offlineResourceReady_?webView_->Navigate(offlineUrl_.c_str()):
+                                      webView_->NavigateToString(page.c_str())))
+        {
+            waitingPageShown_=false;offlineUrl_.clear();offlineHtml_.clear();
+        }
     }
 
     void OpenWebUi()
@@ -657,6 +763,7 @@ private:
         if(!webView_)return;
         waitingForBackend_=false;
         waitingPageShown_=false;
+        offlineUrl_.clear();offlineHtml_.clear();offlineResponseServed_=false;
         if(localBackend_)SetChromeRegions(true);
         if(FAILED(webView_->Navigate(startUrl_.c_str())))
         {
@@ -880,6 +987,8 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
+    bool offlineResourceReady_=false,offlineResponseServed_=false,chromeOfflineNavigation_=false;
+    std::wstring offlineUrl_,offlineHtml_;
     bool chromeRegionsEnabled_=false,chromeRegionsForNavigation_=false,chromeDocumentLoaded_=false,htmlChromeReady_=false;
     int lastChromeMaximized_=-1;
     UINT64 chromeNavigation_=0;

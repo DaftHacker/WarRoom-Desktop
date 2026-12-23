@@ -135,8 +135,13 @@ trusted document only. After rendering the HTML header it sends
 content rectangle, and sends `...\tstate\tmaximized` or `...\tstate\tnormal`
 on state changes. Only the negotiated current document can send
 `minimize`, `toggle_maximize` or `close`. The host-owned offline
-`about:blank` page uses the same restricted protocol while waiting for the
-backend. Site WebViews cannot use it. A top-level navigation clears negotiation
+`https://warroom-startup.invalid/<unique-id>` page is intercepted and served
+from memory by the primary WebView only. It uses the same restricted protocol
+while waiting for the backend; no network service, DNS lookup or external
+resources are needed. The exact current URL and successful in-memory response
+are required. Repeated probes survive delayed startup navigation callbacks.
+If local interception fails, the old in-memory page uses native fallback
+window controls. Site WebViews cannot use this protocol. A top-level navigation clears negotiation
 and restores the native fallback until a new trusted header is ready.
 
 When HTML chrome is negotiated, no system-sized resize padding appears around

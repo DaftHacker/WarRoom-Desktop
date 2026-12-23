@@ -205,8 +205,8 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:var(--desktop-chrome-h
   if (!bridge) return;
   const prefix="WR_DESKTOP_CHROME/1", header=document.getElementById("desktop-window-chrome");
   const send=command=>bridge.postMessage(prefix+"\t"+command);
-  let acknowledged=false,attempts=0;
-  const probe=setInterval(()=>{if(acknowledged||++attempts>8)clearInterval(probe);else send("probe")},900);
+  let acknowledged=false;
+  const probe=setInterval(()=>{if(acknowledged)clearInterval(probe);else send("probe")},900);
   bridge.addEventListener("message",event=>{
     if(typeof event.data!=="string")return;
     const fields=event.data.split("\t");
