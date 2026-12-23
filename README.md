@@ -102,6 +102,21 @@ render screenshots and it does not open a separate visible Chromium window.
 WarRoom owns the themed tab/address/navigation controls and positions the
 native controller exactly inside the right half of the chat area.
 
+Native mode is negotiated through `WR_NATIVE_BROWSER/1` at runtime; the host
+returns `ready\tnative_webview2` to a same-origin ping. The browser is hidden on
+chat navigation or if the negotiated heartbeat stops for eight seconds. Older
+relay clients can still use the original ping/bounds/hide protocol. The native
+status reply includes `loading` for navigation. Fixed semantic observations are
+rejected while loading, for a mismatched expected URL or approved origin, or if
+the page navigates during the observation.
+
+The standalone WarRoom WebUI remains browser-independent and uses the existing
+streamed managed Chromium path when no native host is available. Both modes
+use WarRoom’s browser tool interface, but they do not yet share one physical
+browser process, live tab, or cookie store. The native tab belongs to WebView2;
+the streamed tab belongs to the independently launched Chromium runtime. No
+profile copying or browser-host installation is performed by this app.
+
 The desktop host uses a separate persistent `ManagedBrowser` WebView2 user
 data folder for browser tabs, distinct from the chat UI. The local WarRoom
 frontend relays fixed server commands via WebView2 messages, only from the

@@ -198,6 +198,7 @@ public:
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
         UpdateWindow(hwnd_);
         InitializeWebView();
+        SetTimer(hwnd_, 1, 1000, nullptr);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
@@ -248,6 +249,10 @@ private:
     {
         switch (message)
         {
+        case WM_TIMER:
+            if(wParam==1){ browserPane_.Tick();return 0; }
+            break;
+
         case WM_SIZE:
             ResizeWebView();
             return 0;
@@ -272,6 +277,7 @@ private:
             return 0;
 
         case WM_DESTROY:
+            KillTimer(hwnd_,1);
             browserPane_.Shutdown();
             if (webViewController_)
             {
@@ -284,6 +290,7 @@ private:
         default:
             return DefWindowProcW(hwnd_, message, wParam, lParam);
         }
+        return DefWindowProcW(hwnd_, message, wParam, lParam);
     }
 
     void InitializeWebView()

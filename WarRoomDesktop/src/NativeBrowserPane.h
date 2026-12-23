@@ -149,8 +149,8 @@ namespace native_browser
             std::wstring pending;
             std::vector<std::wstring> allowed;
             bool blocked=false;
-            bool navigating=false;
-            UINT64 navigationId=0;
+            bool navigating=false,loading=false;
+            UINT64 navigationId=0,loadingId=0;
             RECT appliedBounds{};
             bool hasBounds=false,visible=false;
         };
@@ -161,7 +161,7 @@ namespace native_browser
         {
             owner_=owner; chat_=chat; startOrigin_=Origin(startUrl); profile_=profile;
             if (!LocalOrigin(startOrigin_) || !chat_) return;
-            chat_->add_WebMessageReceived(
+            const HRESULT messageResult=chat_->add_WebMessageReceived(
                 Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT
                 {
@@ -175,18 +175,28 @@ namespace native_browser
                     if (message.size()<=4096) Handle(message);
                     return S_OK;
                 }).Get(), &messageToken_);
+            if(FAILED(messageResult))return;
             installed_=true;
+            chat_->add_NavigationStarting(
+                Callback<ICoreWebView2NavigationStartingEventHandler>(
+                    [this](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs*)->HRESULT
+                    { shown_=false;Resize();return S_OK; }).Get(),&chatNavigationToken_);
         }
 
         void Shutdown()
         {
             closed_=true;
-            if (chat_ && installed_) chat_->remove_WebMessageReceived(messageToken_);
+            if (chat_ && installed_) { chat_->remove_WebMessageReceived(messageToken_); chat_->remove_NavigationStarting(chatNavigationToken_); installed_=false; }
             for(auto& entry: tabs_)
-                if (entry.second->controller) entry.second->controller->Close();
+                if (entry.second->controller) { entry.second->pending.clear();entry.second->controller->Close(); }
             tabs_.clear();
             environment_.Reset();
             chat_.Reset();
+        }
+
+        void Tick()
+        {
+            if (shown_ && heartbeatSeen_ && GetTickCount64()-lastHeartbeat_>8000) { shown_=false;Resize(); }
         }
 
         void Resize()
@@ -240,7 +250,8 @@ namespace native_browser
         {
             const auto fields=Split(message,L'\t');
             if(fields.size()<2||fields[0]!=kPrefix) return;
-            if(fields[1]==L"ping"&&fields.size()==2){Send(std::wstring(kPrefix)+L"\tready"); return;}
+            if(fields[1]==L"ping"&&fields.size()==2){lastHeartbeat_=GetTickCount64();Send(std::wstring(kPrefix)+L"\tready\tnative_webview2"); return;}
+            if(fields[1]==L"heartbeat"&&fields.size()==2){heartbeatSeen_=true;lastHeartbeat_=GetTickCount64();return;}
             if(fields[1]==L"hide"&&fields.size()==2){shown_=false;Resize();return;}
             if(fields[1]==L"bounds"&&fields.size()==6)
             {
@@ -252,7 +263,7 @@ namespace native_browser
                         return std::stoi(value);
                     };
                     const int x=parse(fields[2]),y=parse(fields[3]),w=parse(fields[4]),h=parse(fields[5]);
-                    bounds_={x,y,x+w,y+h};shown_=w>0&&h>0;Resize();
+                    bounds_={x,y,x+w,y+h};shown_=w>0&&h>0;lastHeartbeat_=GetTickCount64();Resize();
                 }
                 catch(const std::exception&) {}
                 return;
@@ -274,28 +285,32 @@ namespace native_browser
             if(!tab->view){Error(id,L"Native browser tab is unavailable.");return;}
             if(operation==L"status")
             {
-                Reply(id,true,L"{\"url\":"+Quote(Source(tab->view.Get()))+L",\"title\":"+Quote(Title(tab->view.Get()))+L"}");
+                Reply(id,true,L"{\"url\":"+Quote(Source(tab->view.Get()))+L",\"title\":"+Quote(Title(tab->view.Get()))+L",\"loading\":"+std::wstring(tab->loading||tab->navigating?L"true":L"false")+L"}");
             }
             else if(operation==L"select"){active_=token;Resize();Reply(id,true,L"{}");}
             else if(operation==L"close")
             {
-                tab->controller->Close();tabs_.erase(found);
+                tab->pending.clear();tab->controller->Close();tabs_.erase(found);
                 if(active_==token)active_=tabs_.empty()?L"":tabs_.begin()->first;
                 Resize();Reply(id,true,L"{}");
             }
             else if(!tab->pending.empty()){Error(id,L"Native browser tab is busy; inspect its status before retrying.");}
             else if(operation==L"observe"||operation==L"search_preview"||operation==L"read_preview")
             {
+                const auto observedUrl=Source(tab->view.Get());
+                if(tab->loading||(!url.empty()&&url!=observedUrl)||(!allowed.empty()&&
+                   std::find(allowed.begin(),allowed.end(),Origin(observedUrl))==allowed.end()))
+                {Error(id,L"Native browser page changed or is loading; inspect before retrying.");return;}
                 const wchar_t* script=operation==L"observe"?kObserve:operation==L"search_preview"?kSearch:kRead;
                 active_=token;Resize();
                 tab->pending=id;
                 const HRESULT hr=tab->view->ExecuteScript(script,
                     Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-                    [this,tab,id](HRESULT status,LPCWSTR result)->HRESULT
+                    [this,tab,id,observedUrl](HRESULT status,LPCWSTR result)->HRESULT
                     {
                         if(tab->pending!=id)return S_OK;
                         tab->pending.clear();
-                        if(FAILED(status)||!result||wcslen(result)>100000)Error(id,L"Semantic browser observation failed.");
+                        if(FAILED(status)||!result||wcslen(result)>100000||tab->loading||Source(tab->view.Get())!=observedUrl)Error(id,L"Semantic browser observation failed or page changed.");
                         else Reply(id,true,L"{\"value\":"+std::wstring(result)+L"}");
                         return S_OK;
                     }).Get());
@@ -341,7 +356,7 @@ namespace native_browser
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [this,id,token](HRESULT result,ICoreWebView2Controller* controller)->HRESULT
                 {
-                    if(closed_)return S_OK;
+                    if(closed_){if(controller)controller->Close();return S_OK;}
                     creating_=false;
                     if(FAILED(result)||!controller){Error(id,L"Native browser tab initialization failed.");return S_OK;}
                     auto tab=std::make_shared<Tab>();tab->controller=controller;
@@ -380,19 +395,23 @@ namespace native_browser
                     LPWSTR raw=nullptr;args->get_Uri(&raw);
                     std::wstring uri=raw?raw:L"";if(raw)CoTaskMemFree(raw);
                     const auto origin=Origin(uri);
-                    if(t->navigating){UINT64 navigationId=0;args->get_NavigationId(&navigationId);if(!t->navigationId)t->navigationId=navigationId;}
+                    UINT64 navigationId=0;args->get_NavigationId(&navigationId);
+                    if(t->navigating&&!t->navigationId)t->navigationId=navigationId;
                     if((origin.empty()&&uri!=L"about:blank")||(!t->allowed.empty()&&
                        std::find(t->allowed.begin(),t->allowed.end(),origin)==t->allowed.end()))
                     {
                         args->put_Cancel(TRUE);t->blocked=true;
                     }
+                    else {t->loading=true;t->loadingId=navigationId;}
                     return S_OK;
                 }).Get(),&registration);
             tab->view->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                 [this,weak](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT
                 {
-                    auto t=weak.lock();if(!t||closed_||t->pending.empty()||!t->navigating)return S_OK;
-                    UINT64 navigationId=0;args->get_NavigationId(&navigationId);if(!t->navigationId||t->navigationId!=navigationId)return S_OK;
+                    auto t=weak.lock();if(!t||closed_)return S_OK;
+                    UINT64 navigationId=0;args->get_NavigationId(&navigationId);
+                    if(t->loadingId==navigationId){t->loading=false;t->loadingId=0;}
+                    if(t->pending.empty()||!t->navigating||!t->navigationId||t->navigationId!=navigationId)return S_OK;
                     const auto id=t->pending;t->pending.clear();t->allowed.clear();t->navigating=false;
                     BOOL success=FALSE;args->get_IsSuccess(&success);
                     int code=0;
@@ -420,7 +439,9 @@ namespace native_browser
         HWND owner_=nullptr;
         ComPtr<ICoreWebView2> chat_;
         ComPtr<ICoreWebView2Environment> environment_;
-        EventRegistrationToken messageToken_{};
+        EventRegistrationToken messageToken_{},chatNavigationToken_{};
+        bool heartbeatSeen_=false;
+        ULONGLONG lastHeartbeat_=0;
         bool installed_=false,closed_=false,creating_=false,shown_=false;
         RECT bounds_{};
         std::wstring startOrigin_,profile_,active_;
