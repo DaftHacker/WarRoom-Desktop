@@ -62,6 +62,24 @@ StartMaximized=1
 
 The URL is configurable because this standalone project does not inspect or modify the WarRoom repository. The initial value is a convenient local default and should be checked against the actual WarRoom server configuration.
 
+### Startup and reconnection
+
+For loopback URLs the desktop checks WarRoom's existing `/api/health` endpoint
+in a background worker. Ready or degraded startup opens the actual configured
+WarRoom WebUI directly. While the server is unavailable or still initializing,
+an in-memory HTML page mirrors the WebUI's connection overlay, including its
+spinner, disconnected copy and startup/loading state. It retries automatically
+and offers **Retry now**. The offline document has no external resources and
+cannot use the privileged native browser bridge. It cannot launch or install
+the backend.
+
+Once the WebUI is loaded, its own presence-event reconnect and workspace
+recovery remain authoritative. The desktop does not refresh a live chat during
+a temporary outage. If initial navigation or a top-level local reload fails,
+the offline startup screen resumes its readiness checks. For non-loopback
+URLs the app retains ordinary WebView2 navigation without the native bridge or
+loopback startup probe.
+
 ## Current scope
 
 Included:

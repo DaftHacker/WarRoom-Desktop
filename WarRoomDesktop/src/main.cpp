@@ -6,8 +6,11 @@
 
 #include "resource.h"
 #include "NativeBrowserPane.h"
+#include "StartupConnection.h"
 
 #include <iterator>
+#include <future>
+#include <chrono>
 #include <string>
 
 using Microsoft::WRL::Callback;
@@ -198,7 +201,7 @@ public:
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
         UpdateWindow(hwnd_);
         InitializeWebView();
-        SetTimer(hwnd_, 1, 1000, nullptr);
+        SetTimer(hwnd_, 1, 250, nullptr);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
@@ -250,7 +253,7 @@ private:
         switch (message)
         {
         case WM_TIMER:
-            if(wParam==1){ browserPane_.Tick();return 0; }
+            if(wParam==1){ browserPane_.Tick();TickConnection();return 0; }
             break;
 
         case WM_SIZE:
@@ -332,11 +335,9 @@ private:
                                 ConfigureWebView();
                                 browserPane_.Install(hwnd_, webView_.Get(), startUrl_, GetWebViewUserDataDirectory(L"ManagedBrowser"));
                                 ResizeWebView();
-                                const HRESULT navigationResult = webView_->Navigate(startUrl_.c_str());
-                                if (FAILED(navigationResult))
-                                {
-                                    HandleWebViewStartupError(navigationResult);
-                                }
+                                InstallConnectionHandlers();
+                                if(localBackend_)TickConnection();
+                                else OpenWebUi();
                                 return S_OK;
                             }).Get());
 
@@ -351,6 +352,94 @@ private:
         {
             HandleWebViewStartupError(result);
         }
+    }
+
+    void InstallConnectionHandlers()
+    {
+        localBackend_=native_browser::LocalOrigin(native_browser::Origin(startUrl_));
+        if(!localBackend_)return;
+        EventRegistrationToken registration{};
+        webView_->add_WebMessageReceived(
+            Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                [this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT
+                {
+                    if(!waitingForBackend_||!waitingPageShown_)return S_OK;
+                    LPWSTR source=nullptr,value=nullptr;
+                    if(FAILED(args->get_Source(&source))||!source)return S_OK;
+                    const bool localPage=std::wstring(source)==L"about:blank";
+                    CoTaskMemFree(source);
+                    if(!localPage||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
+                    const bool retry=std::wstring(value)==L"WR_DESKTOP_RETRY/1";
+                    CoTaskMemFree(value);
+                    if(retry){nextProbe_=0;TickConnection();}
+                    return S_OK;
+                }).Get(),&registration);
+        webView_->add_NavigationStarting(
+            Callback<ICoreWebView2NavigationStartingEventHandler>(
+                [this](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT
+                {
+                    LPWSTR raw=nullptr;
+                    if(FAILED(args->get_Uri(&raw))||!raw)return S_OK;
+                    const bool local=native_browser::Origin(raw)==native_browser::Origin(startUrl_);
+                    CoTaskMemFree(raw);
+                    if(local)args->get_NavigationId(&webUiNavigation_);
+                    return S_OK;
+                }).Get(),&registration);
+        webView_->add_NavigationCompleted(
+            Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT
+                {
+                    UINT64 id=0;args->get_NavigationId(&id);
+                    if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
+                    webUiNavigation_=0;
+                    BOOL success=FALSE;args->get_IsSuccess(&success);
+                    if(success){waitingForBackend_=false;waitingPageShown_=false;return S_OK;}
+                    COREWEBVIEW2_WEB_ERROR_STATUS error{};
+                    args->get_WebErrorStatus(&error);
+                    if(error==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;
+                    waitingForBackend_=true;waitingPageShown_=false;nextProbe_=GetTickCount64()+1500;
+                    ShowWaitingPage(startup_connection::State::Offline);
+                    return S_OK;
+                }).Get(),&registration);
+    }
+
+    void ShowWaitingPage(startup_connection::State state)
+    {
+        if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
+        waitingState_=state;waitingPageShown_=true;
+        const auto page=startup_connection::Page(state);
+        if(FAILED(webView_->NavigateToString(page.c_str())))waitingPageShown_=false;
+    }
+
+    void OpenWebUi()
+    {
+        if(!webView_)return;
+        waitingForBackend_=false;
+        waitingPageShown_=false;
+        if(FAILED(webView_->Navigate(startUrl_.c_str())))
+        {
+            if(localBackend_){
+                waitingForBackend_=true;nextProbe_=GetTickCount64()+1500;
+                ShowWaitingPage(startup_connection::State::Offline);
+            }else HandleWebViewStartupError(E_FAIL);
+        }
+    }
+
+    void TickConnection()
+    {
+        if(!localBackend_||!webView_||!waitingForBackend_)return;
+        if(probe_.valid())
+        {
+            if(probe_.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
+            auto state=startup_connection::State::Offline;
+            try{state=probe_.get();}catch(...){}
+            if(state==startup_connection::State::Ready){OpenWebUi();return;}
+            ShowWaitingPage(state);
+            nextProbe_=GetTickCount64()+1500;
+        }
+        if(GetTickCount64()<nextProbe_)return;
+        try{probe_=std::async(std::launch::async,[url=startUrl_]{return startup_connection::Probe(url);});}
+        catch(...){ShowWaitingPage(startup_connection::State::Offline);nextProbe_=GetTickCount64()+1500;}
     }
 
     void ConfigureWebView()
@@ -372,6 +461,9 @@ private:
 
         if (webViewController_)
         {
+            ComPtr<ICoreWebView2Controller2> colorController;
+            if(SUCCEEDED(webViewController_.As(&colorController))&&colorController)
+                colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,7,12,21});
             webViewController_->put_IsVisible(TRUE);
         }
     }
@@ -412,6 +504,11 @@ private:
     bool comInitialized_ = false;
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
+    bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
+    startup_connection::State waitingState_=startup_connection::State::Offline;
+    std::future<startup_connection::State> probe_;
+    ULONGLONG nextProbe_=0;
+    UINT64 webUiNavigation_=0;
     std::wstring executableDirectory_;
     std::wstring startUrl_;
     native_browser::Pane browserPane_;
