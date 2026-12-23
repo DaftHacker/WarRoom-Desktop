@@ -33,6 +33,7 @@ namespace
     constexpr wchar_t kDefaultStartUrl[] = L"http://127.0.0.1:7860";
     constexpr int kInitialWidth = 1280;
     constexpr int kInitialHeight = 800;
+    constexpr UINT kRefreshDwmFrame=WM_APP+0x517;
 
     // Screen coordinates are saved, not WINDOWPLACEMENT's workspace
     // coordinates (which vary with the taskbar location). Keep the restore
@@ -358,7 +359,8 @@ private:
 
         case WM_NCACTIVATE:
             // Our title never delegates activation-time painting to the stock
-            // caption. The system may still activate/deactivate this window.
+            // caption. Reapply the themed DWM outline after activation changes.
+            QueueDwmFrameRefresh();
             return TRUE;
 
         case WM_NCLBUTTONDBLCLK:
@@ -425,7 +427,17 @@ private:
 
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
-            titleBar_.Redraw();SyncDwmColors();break;
+        case WM_THEMECHANGED:
+            titleBar_.Redraw();SyncDwmColors();QueueDwmFrameRefresh();break;
+
+        case kRefreshDwmFrame:
+            // Read the latest cached palette and the *settled* window mode,
+            // not state captured before the system's maximize/restore operation.
+            dwmBackground_=dwmText_=dwmBorder_=CLR_INVALID;
+            dwmCorners_=DWMWCP_DEFAULT;
+            SyncDwmColors();SyncDwmCorners();
+            dwmRefreshPending_=false;
+            return 0;
 
         case desktop_resize::kFallbackMessage:
             ResizeWebView();return 0;
@@ -440,6 +452,8 @@ private:
 
         case WM_SYSCOMMAND:
             if(fullscreen_&&(wParam&0xfff0)==SC_MINIMIZE)SetBrowserFullscreen(false);
+            if((wParam&0xfff0)==SC_MAXIMIZE||(wParam&0xfff0)==SC_RESTORE||(wParam&0xfff0)==SC_MINIMIZE)
+                QueueDwmFrameRefresh();
             break;
 
         case WM_DISPLAYCHANGE:
@@ -462,7 +476,17 @@ private:
             ResizeWebView();
             ReportChromeState();
             RememberPlacement();
+            NoteDwmWindowMode();
             return 0;
+
+        case WM_WINDOWPOSCHANGED:
+        {
+            // Preserve DefWindowProc's WM_SIZE/WM_MOVE delivery. Some DWM
+            // transitions settle only after those synchronous notifications.
+            const LRESULT result=DefWindowProcW(hwnd_,message,wParam,lParam);
+            NoteDwmWindowMode();
+            return result;
+        }
 
         case WM_EXITSIZEMOVE:
             RememberPlacement();SavePlacement();
@@ -917,11 +941,15 @@ private:
                     // fallback if NavigationCompleted is missing.
                     if(localPage&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
                     if(((trusted&&!waitingForBackend_)||(localPage&&offlineResourceReady_))&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
-                    if(trusted&&!waitingForBackend_&&message.size()<=80)
+                    if(trusted&&!waitingForBackend_&&message.size()<=80&&CurrentChatSource()==messageOrigin)
                     {
+                        // The palette belongs to the primary page, independent
+                        // of native browser availability, visibility or window mode.
+                        const COLORREF oldAccent=titleBar_.FrameAccent();
                         if(titleBar_.ApplyTheme(native_browser::Split(message,L'\t')))
                         {
                             SyncDwmColors();
+                            if(oldAccent!=titleBar_.FrameAccent())QueueDwmFrameRefresh();
                             webView_->PostWebMessageAsString(L"WR_NATIVE_BROWSER/1\ttheme\tsynced");
                         }
                     }
@@ -1118,6 +1146,7 @@ private:
             ResizeWebView();ReportChromeState(true);
             placementSuspended_=false;RememberPlacement();
         }
+        NoteDwmWindowMode();QueueDwmFrameRefresh();
         browserPane_.ReportFullscreen(fullscreen_);
     }
 
@@ -1161,13 +1190,25 @@ private:
         }
     }
 
+    void QueueDwmFrameRefresh()
+    {
+        if(hwnd_&&!dwmRefreshPending_)
+            dwmRefreshPending_=PostMessageW(hwnd_,kRefreshDwmFrame,0,0)!=FALSE;
+    }
+
+    void NoteDwmWindowMode()
+    {
+        const int mode=fullscreen_?3:(IsIconic(hwnd_)?2:(IsZoomed(hwnd_)?1:0));
+        if(mode!=dwmWindowMode_){dwmWindowMode_=mode;QueueDwmFrameRefresh();}
+    }
+
     void SyncDwmColors()
     {
         const COLORREF background=titleBar_.FrameBackground(),text=titleBar_.FrameText();
         if(dwmBackground_!=background){DwmSetWindowAttribute(hwnd_,DWMWA_CAPTION_COLOR,&background,sizeof(background));dwmBackground_=background;}
         // Keep the exact theme accent on the thin restored-window outline.
         // Suppress it in edge-to-edge modes; DWM retains standard rounding.
-        const COLORREF border=fullscreen_||IsZoomed(hwnd_)?static_cast<COLORREF>(0xFFFFFFFEu):titleBar_.FrameAccent(); // DWMWA_COLOR_NONE
+        const COLORREF border=fullscreen_||IsZoomed(hwnd_)||IsIconic(hwnd_)?static_cast<COLORREF>(0xFFFFFFFEu):titleBar_.FrameAccent(); // DWMWA_COLOR_NONE
         if(dwmBorder_!=border&&SUCCEEDED(DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&border,sizeof(border))))dwmBorder_=border;
         if(dwmText_!=text){DwmSetWindowAttribute(hwnd_,DWMWA_TEXT_COLOR,&text,sizeof(text));dwmText_=text;}
     }
@@ -1278,6 +1319,8 @@ private:
     RECT fullscreenWindowRect_{};
     LONG_PTR fullscreenStyle_=0;
     COLORREF dwmBackground_=CLR_INVALID,dwmText_=CLR_INVALID,dwmBorder_=CLR_INVALID;
+    bool dwmRefreshPending_=false;
+    int dwmWindowMode_=-1;
     DWM_WINDOW_CORNER_PREFERENCE dwmCorners_=DWMWCP_DEFAULT;
     desktop_resize::Zones resizeZones_;
     desktop_title::Bar titleBar_;
