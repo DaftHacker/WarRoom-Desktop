@@ -124,7 +124,13 @@ Native mode is negotiated through `WR_NATIVE_BROWSER/1` at runtime; the host
 returns `ready\tnative_webview2` to a same-origin ping. The browser is hidden on
 chat navigation or if the negotiated heartbeat stops for eight seconds. Older
 relay clients can still use the original ping/bounds/hide protocol. The native
-status reply includes `loading` for navigation. Fixed semantic observations are
+status reply includes `loading` for navigation. The read-only `list` command
+returns the actual live native tab IDs, titles, URLs, loading flags and selected
+tab (or null), even after a chat UI reconnect. The relay supplies a syntactically
+valid 24-hex dummy tab token; it does not open, close, select or navigate a tab.
+Reconnecting viewers can reattach to those tab IDs instead of creating a new tab.
+The host retains tabs when it hides the pane, and a renewed bounds message
+restores its visibility. Fixed semantic observations are
 rejected while loading, for a mismatched expected URL or approved origin, or if
 the page navigates during the observation.
 

@@ -69,6 +69,15 @@ namespace native_browser
             [](wchar_t c) { return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f'); });
     }
 
+    inline std::wstring Bounded(std::wstring text,size_t maximum)
+    {
+        if(text.size()<=maximum)return text;
+        text.resize(maximum);
+        // Avoid breaking UTF-16 surrogate pairs when truncating page metadata.
+        if(!text.empty()&&text.back()>=0xd800&&text.back()<=0xdbff)text.pop_back();
+        return text;
+    }
+
     inline std::wstring Quote(const std::wstring& text)
     {
         std::wstring result=L"\"";
@@ -274,6 +283,31 @@ namespace native_browser
             auto allowed=fields[6].empty()?std::vector<std::wstring>{}:Split(fields[6],L'|');
             if(url.size()>2048||allowed.size()>4||std::any_of(allowed.begin(),allowed.end(),
                 [](const std::wstring& value){return Origin(value)!=value;})){Error(id,L"Invalid native browser scope.");return;}
+            // The list command reattaches a reconnecting WarRoom UI to existing tabs.
+            // Its validated dummy token is intentionally not looked up or created.
+            if(operation==L"list")
+            {
+                std::wstring json=L"{\"tabs\":[";
+                bool first=true,selected=false;
+                size_t count=0;
+                for(const auto& entry:tabs_)
+                {
+                    if(count>=48)break;
+                    const auto& tab=entry.second;
+                    if(!tab||!tab->view)continue;
+                    if(!first)json+=L",";
+                    first=false;++count;
+                    if(entry.first==active_)selected=true;
+                    json+=L"{\"tab_id\":"+Quote(entry.first)+
+                          L",\"title\":"+Quote(Bounded(Title(tab->view.Get()),200))+
+                          L",\"url\":"+Quote(Bounded(Source(tab->view.Get()),2048))+
+                          L",\"loading\":"+std::wstring(tab->loading||tab->navigating?L"true":L"false")+L"}";
+                }
+                json+=L"],\"selected_tab\":";
+                json+=selected?Quote(active_):L"null";
+                json+=L"}";
+                Reply(id,true,json);return;
+            }
             if(operation==L"new")
             {
                 if(tabs_.count(token)||tabs_.size()>=48||creating_){Error(id,L"Native browser tab cannot be created.");return;}
