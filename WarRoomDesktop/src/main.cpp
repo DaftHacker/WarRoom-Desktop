@@ -11,8 +11,12 @@
 #include "NativeResizeZones.h"
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <gdiplus.h>
 #pragma comment(lib,"dwmapi.lib")
+#pragma comment(lib,"gdiplus.lib")
+#pragma comment(lib,"advapi32.lib")
 
+#include <algorithm>
 #include <iterator>
 #include <future>
 #include <chrono>
@@ -29,6 +33,54 @@ namespace
     constexpr wchar_t kDefaultStartUrl[] = L"http://127.0.0.1:7860";
     constexpr int kInitialWidth = 1280;
     constexpr int kInitialHeight = 800;
+
+    // Screen coordinates are saved, not WINDOWPLACEMENT's workspace
+    // coordinates (which vary with the taskbar location). Keep the restore
+    // rectangle independently of max/min/fullscreen state.
+    struct SavedPlacement
+    {
+        DWORD version=1;
+        RECT normal{};
+        DWORD dpi=96;
+        DWORD maximized=0;
+    };
+    constexpr wchar_t kPlacementKey[]=L"Software\\WarRoomDesktop";
+    constexpr wchar_t kPlacementValue[]=L"WindowPlacement";
+    bool ValidPlacement(const SavedPlacement& value)
+    {
+        const auto& r=value.normal;
+        return value.version==1&&value.dpi>=48&&value.dpi<=960&&value.maximized<=1&&
+            r.left>=-1000000&&r.top>=-1000000&&r.right<=1000000&&r.bottom<=1000000&&
+            r.right>r.left&&r.bottom>r.top&&r.right-r.left<=100000&&r.bottom-r.top<=100000;
+    }
+    bool LoadPlacement(SavedPlacement& value)
+    {
+        DWORD size=sizeof(value);
+        return RegGetValueW(HKEY_CURRENT_USER,kPlacementKey,kPlacementValue,RRF_RT_REG_BINARY,
+            nullptr,&value,&size)==ERROR_SUCCESS&&size==sizeof(value)&&ValidPlacement(value);
+    }
+    bool StorePlacement(const SavedPlacement& value)
+    {
+        return ValidPlacement(value)&&RegSetKeyValueW(HKEY_CURRENT_USER,kPlacementKey,kPlacementValue,
+            REG_BINARY,&value,sizeof(value))==ERROR_SUCCESS;
+    }
+    RECT ConstrainPlacement(const SavedPlacement& value,UINT targetDpi)
+    {
+        const RECT& r=value.normal;
+        MONITORINFO info{sizeof(MONITORINFO)};
+        if(!GetMonitorInfoW(MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST),&info))return r;
+        const RECT work=info.rcWork;
+        const LONG maxWidth=work.right-work.left,maxHeight=work.bottom-work.top;
+        if(maxWidth<=0||maxHeight<=0)return r;
+        const int dpi=targetDpi?static_cast<int>(targetDpi):static_cast<int>(value.dpi);
+        const LONG minWidth=std::min(maxWidth,static_cast<LONG>(MulDiv(420,dpi,96)));
+        const LONG minHeight=std::min(maxHeight,static_cast<LONG>(MulDiv(260,dpi,96)));
+        const LONG width=std::clamp(static_cast<LONG>(MulDiv(r.right-r.left,dpi,value.dpi)),minWidth,maxWidth);
+        const LONG height=std::clamp(static_cast<LONG>(MulDiv(r.bottom-r.top,dpi,value.dpi)),minHeight,maxHeight);
+        const LONG left=std::clamp(r.left,work.left,work.right-width);
+        const LONG top=std::clamp(r.top,work.top,work.bottom-height);
+        return RECT{left,top,left+width,top+height};
+    }
 
     std::wstring GetExecutableDirectory()
     {
@@ -145,6 +197,10 @@ public:
         executableDirectory_ = GetExecutableDirectory();
         startUrl_ = GetStartUrl(executableDirectory_);
         startMaximized_ = ShouldStartMaximized(executableDirectory_);
+        SavedPlacement stored{};
+        const bool hasPlacement=LoadPlacement(stored);
+        if(hasPlacement)startMaximized_=stored.maximized!=0;
+        const RECT initial=hasPlacement?ConstrainPlacement(stored,stored.dpi):RECT{CW_USEDEFAULT,CW_USEDEFAULT,0,0};
 
         const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (FAILED(comResult))
@@ -189,10 +245,10 @@ public:
             kWindowClassName,
             kWindowTitle,
             (WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            kInitialWidth,
-            kInitialHeight,
+            initial.left,
+            initial.top,
+            hasPlacement?initial.right-initial.left:kInitialWidth,
+            hasPlacement?initial.bottom-initial.top:kInitialHeight,
             nullptr,
             nullptr,
             instance_,
@@ -206,11 +262,26 @@ public:
             return 1;
         }
 
+        if(hasPlacement)
+        {
+            // The hidden window is already on the nearest available monitor;
+            // its actual DPI gives the correct logical-size restore rectangle.
+            const RECT bounds=ConstrainPlacement(stored,GetDpiForWindow(hwnd_));
+            SetWindowPos(hwnd_,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+                SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        GetWindowRect(hwnd_,&placement_.normal);
+        placement_.dpi=GetDpiForWindow(hwnd_);
+        if(!placement_.dpi)placement_.dpi=96;
+        placement_.maximized=startMaximized_?1:0;
+        placementTracking_=true;
+        Gdiplus::GdiplusStartupInput graphicsStartup;
+        if(Gdiplus::GdiplusStartup(&graphicsToken_,&graphicsStartup,nullptr)!=Gdiplus::Ok)graphicsToken_=0;
         titleBar_.Install(hwnd_);
         resizeZones_.Install(hwnd_);
         SyncDwmColors();SyncDwmCorners();
         SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
-        ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
+        ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : (hasPlacement?SW_SHOWNORMAL:showCommand));
         UpdateWindow(hwnd_);
         InitializeWebView();
         SetTimer(hwnd_, 1, 250, nullptr);
@@ -223,6 +294,7 @@ public:
             DispatchMessageW(&message);
         }
 
+        if(graphicsToken_){Gdiplus::GdiplusShutdown(graphicsToken_);graphicsToken_=0;}
         browserPane_.Shutdown();
         webView_.Reset();
         webViewController_.Reset();
@@ -378,18 +450,25 @@ private:
             break;
 
         case WM_TIMER:
-            if(wParam==1){ browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();return 0; }
+            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();
+                if(placementDirty_&&GetTickCount64()>=placementSaveAt_)SavePlacement();return 0;}
             if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(hwnd_,&area,FALSE);}return 0;}
             break;
 
         case WM_MOVE:
             if(webViewController_)webViewController_->NotifyParentWindowPositionChanged();
             browserPane_.ParentMoved();
+            RememberPlacement();
             return 0;
 
         case WM_SIZE:
             ResizeWebView();
             ReportChromeState();
+            RememberPlacement();
+            return 0;
+
+        case WM_EXITSIZEMOVE:
+            RememberPlacement();SavePlacement();
             return 0;
 
         case WM_DPICHANGED:
@@ -410,6 +489,7 @@ private:
 
         case WM_CLOSE:
             if(fullscreen_)SetBrowserFullscreen(false);
+            RememberPlacement();SavePlacement();
             DestroyWindow(hwnd_);
             return 0;
 
@@ -515,6 +595,34 @@ private:
         return chromeRegionsEnabled_==enabled;
     }
 
+    void RememberPlacement()
+    {
+        if(!placementTracking_||placementSuspended_||fullscreen_||!hwnd_||IsIconic(hwnd_))return;
+        SavedPlacement next=placement_;
+        next.maximized=IsZoomed(hwnd_)?1:0;
+        if(!next.maximized)
+        {
+            if(!GetWindowRect(hwnd_,&next.normal))return;
+            const UINT dpi=GetDpiForWindow(hwnd_);
+            if(dpi)next.dpi=dpi;
+        }
+        if(!ValidPlacement(next))return;
+        if(next.maximized!=placement_.maximized||next.dpi!=placement_.dpi||
+           !EqualRect(&next.normal,&placement_.normal))
+        {
+            placement_=next;
+            placementDirty_=true;
+            placementSaveAt_=GetTickCount64()+750;
+        }
+    }
+
+    void SavePlacement()
+    {
+        if(!placementTracking_||placementSuspended_||fullscreen_)return;
+        if(StorePlacement(placement_))placementDirty_=false;
+        else placementSaveAt_=GetTickCount64()+5000;
+    }
+
     RECT StartupSpinnerArea(const RECT& client)const
     {
         const int maxSize=desktop_title::Scale(96,GetDpiForWindow(hwnd_));
@@ -532,6 +640,57 @@ private:
         const COLORREF bg=titleBar_.FrameBackground(),accent=titleBar_.FrameAccent();
         desktop_title::Fill(dc,client,bg);
         RECT area=StartupSpinnerArea(client);
+        const INT width=area.right-area.left,height=area.bottom-area.top;
+        if(width<=0||height<=0)return;
+        BOOL animations=TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+        const ULONGLONG now=GetTickCount64();
+        // Render just the small ring to a premultiplied offscreen bitmap.
+        // Its fading arc is antialiased, has soft glow layers, and its sweep
+        // length breathes while rotating. No solid track or hard static ring.
+        if(graphicsToken_)
+        {
+            Gdiplus::Bitmap bitmap(width,height,PixelFormat32bppPARGB);
+            if(bitmap.GetLastStatus()==Gdiplus::Ok)
+            {
+                Gdiplus::Graphics canvas(&bitmap);
+                canvas.Clear(Gdiplus::Color(255,GetRValue(bg),GetGValue(bg),GetBValue(bg)));
+                canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                const Gdiplus::REAL scale=std::max(0.5f,GetDpiForWindow(hwnd_)/96.0f);
+                const Gdiplus::REAL diameter=std::max(1.0f,static_cast<float>(std::min(width,height))-26.0f*scale);
+                const Gdiplus::RectF bounds((width-diameter)/2.0f,(height-diameter)/2.0f,diameter,diameter);
+                constexpr double pi=3.14159265358979323846;
+                const ULONGLONG period=animations?1050:2500;
+                const double head=360.0*static_cast<double>(now%period)/period-90.0;
+                const double pulse=.5+.5*std::sin(2*pi*static_cast<double>(now%1700)/1700.0);
+                const double sweep=animations?108.0+106.0*pulse:155.0;
+                constexpr int segments=48;
+                const COLORREF tail=desktop_title::Mix(accent,RGB(165,139,255),54);
+                // Draw wide, low-alpha glow first and a crisp bright core last.
+                // Overlapping sub-arcs fade toward the tail, leaving no seams.
+                const float widths[]={18.0f,10.0f,4.0f};
+                const double opacities[]={.055,.13,.98};
+                for(int layer=0;layer<3;++layer)
+                    for(int i=0;i<segments;++i)
+                    {
+                        const double t=(i+1.0)/segments;
+                        const COLORREF color=desktop_title::Mix(tail,accent,static_cast<unsigned>(100*t));
+                        const COLORREF highlight=desktop_title::Mix(color,RGB(255,255,255),static_cast<unsigned>(17*t*t*t));
+                        const BYTE alpha=static_cast<BYTE>(255*opacities[layer]*std::pow(t,1.65));
+                        if(!alpha)continue;
+                        Gdiplus::Pen pen(Gdiplus::Color(alpha,GetRValue(highlight),GetGValue(highlight),GetBValue(highlight)),widths[layer]*scale);
+                        if(i==segments-1)pen.SetEndCap(Gdiplus::LineCapRound);
+                        const Gdiplus::REAL start=static_cast<Gdiplus::REAL>(head-sweep+sweep*i/segments);
+                        const Gdiplus::REAL length=static_cast<Gdiplus::REAL>(sweep/segments+(i+1<segments?.55:0.0));
+                        canvas.DrawArc(&pen,bounds,start,length);
+                    }
+                Gdiplus::Graphics target(dc);
+                target.DrawImage(&bitmap,static_cast<INT>(area.left),static_cast<INT>(area.top),width,height);
+                return;
+            }
+        }
+        // Keep a functional indicator on a machine without GDI+.
         const int stroke=std::max(1,desktop_title::Scale(5,GetDpiForWindow(hwnd_)));
         InflateRect(&area,-stroke,-stroke);
         if(area.right<=area.left||area.bottom<=area.top)return;
@@ -544,10 +703,8 @@ private:
             Ellipse(dc,area.left,area.top,area.right,area.bottom);
             SelectObject(dc,active);
             constexpr double pi=3.14159265358979323846;
-            BOOL animations=TRUE;
-            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
             const ULONGLONG period=animations?820:2500;
-            const double angle=2*pi*static_cast<double>(GetTickCount64()%period)/static_cast<double>(period);
+            const double angle=2*pi*static_cast<double>(now%period)/static_cast<double>(period);
             const double cx=(area.left+area.right)/2.0,cy=(area.top+area.bottom)/2.0;
             const double radius=(area.right-area.left)/2.0;
             auto point=[&](double a){return POINT{static_cast<LONG>(cx+radius*std::cos(a)),static_cast<LONG>(cy+radius*std::sin(a))};};
@@ -901,6 +1058,7 @@ private:
             if(!GetWindowPlacement(hwnd_,&fullscreenPlacement_)||!GetWindowRect(hwnd_,&fullscreenWindowRect_))
             {browserPane_.ReportFullscreen(false);return;}
             fullscreenStyle_=GetWindowLongPtrW(hwnd_,GWL_STYLE);
+            RememberPlacement();SavePlacement();
 
             fullscreen_=true;
             titleBar_.SetVisible(false);
@@ -919,10 +1077,11 @@ private:
         {
             // Restore frame and prior placement. If the style cannot be
             // restored, report the actual current fullscreen state.
+            placementSuspended_=true;
             SetLastError(0);
             const LONG_PTR previous=SetWindowLongPtrW(hwnd_,GWL_STYLE,
                 fullscreenStyle_&~static_cast<LONG_PTR>(WS_CAPTION|WS_MAXIMIZE|WS_MINIMIZE));
-            if(!previous&&GetLastError()!=0){browserPane_.ReportFullscreen(true);return;}
+            if(!previous&&GetLastError()!=0){placementSuspended_=false;browserPane_.ReportFullscreen(true);return;}
             fullscreen_=false;
             browserPane_.SetFullscreen(false);
             SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
@@ -935,6 +1094,7 @@ private:
             }
             titleBar_.SetVisible(!htmlChromeReady_);
             ResizeWebView();ReportChromeState(true);
+            placementSuspended_=false;RememberPlacement();
         }
         browserPane_.ReportFullscreen(fullscreen_);
     }
@@ -1070,6 +1230,10 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool startupPlaceholder_=true;
+    SavedPlacement placement_{};
+    bool placementTracking_=false,placementSuspended_=false,placementDirty_=true;
+    ULONGLONG placementSaveAt_=0;
+    ULONG_PTR graphicsToken_=0;
     bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
     bool offlineResourceReady_=false,offlineResponseServed_=false,chromeOfflineNavigation_=false;
     std::wstring offlineUrl_,offlineHtml_;

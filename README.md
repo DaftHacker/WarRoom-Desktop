@@ -123,8 +123,9 @@ connection overlay and spinner, with the same transparent HTML header and
 caption glyphs. The offline page uses the default palette until the trusted
 WebUI is connected; it does not need access to user theme preferences.
 A native spinner paints immediately on the continuous Classic background
-while the first WebView initializes and navigates. The visible native window
-controls remain usable throughout. A healthy backend that is still starting
+while the first WebView initializes and navigates. Its offscreen GDI+ ring is
+antialiased, with a fading, gently changing arc and layered glow; the visible
+native window controls remain usable throughout. A healthy backend that is still starting
 keeps a spinner-only screen; an unavailable backend displays the reconnect
 card. The offline overlay scrim covers the entire window behind the
 transparent controls (padding keeps the card below the title strip).
@@ -172,6 +173,19 @@ resize margins and border follow the actual theme. The restored window uses
 its existing one-pixel nonclient outline in the exact theme accent color and
 keeps DWM's standard rounding. Maximized and fullscreen modes suppress the
 outline to preserve edge-to-edge content.
+
+## Remembered window placement
+
+Desktop stores only its last restored screen rectangle, DPI and maximized
+state in the current user's registry (`HKCU\\Software\\WarRoomDesktop`,
+`WindowPlacement`). It saves after a move/resize or maximize/restore, and
+on close, independently of the WarRoom backend. Launch clamps the restored
+size and position to the nearest current monitor work area, preserves
+negative multi-monitor coordinates where possible, and adjusts logical
+size for a DPI change. Minimizing and browser fullscreen do not overwrite
+the saved restored rectangle, and a saved window never opens minimized.
+The INI's `StartMaximized` setting remains the first-launch default when
+no valid saved placement exists.
 
 ## Native browser fullscreen and mute
 
