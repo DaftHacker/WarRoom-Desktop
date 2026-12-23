@@ -11,9 +11,7 @@
 #include "NativeResizeZones.h"
 #include <windowsx.h>
 #include <dwmapi.h>
-#include <gdiplus.h>
 #pragma comment(lib,"dwmapi.lib")
-#pragma comment(lib,"gdiplus.lib")
 #pragma comment(lib,"advapi32.lib")
 
 #include <algorithm>
@@ -21,7 +19,9 @@
 #include <future>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -275,8 +275,6 @@ public:
         if(!placement_.dpi)placement_.dpi=96;
         placement_.maximized=startMaximized_?1:0;
         placementTracking_=true;
-        Gdiplus::GdiplusStartupInput graphicsStartup;
-        if(Gdiplus::GdiplusStartup(&graphicsToken_,&graphicsStartup,nullptr)!=Gdiplus::Ok)graphicsToken_=0;
         titleBar_.Install(hwnd_);
         resizeZones_.Install(hwnd_);
         SyncDwmColors();SyncDwmCorners();
@@ -285,7 +283,7 @@ public:
         UpdateWindow(hwnd_);
         InitializeWebView();
         SetTimer(hwnd_, 1, 250, nullptr);
-        SetTimer(hwnd_, 2, 33, nullptr);
+        SetTimer(hwnd_, 2, 16, nullptr);
 
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0)
@@ -294,7 +292,6 @@ public:
             DispatchMessageW(&message);
         }
 
-        if(graphicsToken_){Gdiplus::GdiplusShutdown(graphicsToken_);graphicsToken_=0;}
         browserPane_.Shutdown();
         webView_.Reset();
         webViewController_.Reset();
@@ -633,94 +630,119 @@ private:
         return RECT{cx-radius,cy-radius,cx+radius,cy+radius};
     }
 
+    struct SpinnerSample
+    {
+        float angle=0,core=0,nearGlow=0,farGlow=0;
+    };
+
+    static float Smooth(float t)
+    {
+        t=std::clamp(t,0.0f,1.0f);
+        return t*t*(3.0f-2.0f*t);
+    }
+
+    void PrepareSpinner(int width,int height,UINT dpi)
+    {
+        if(width==spinnerWidth_&&height==spinnerHeight_&&dpi==spinnerDpi_)return;
+        spinnerWidth_=width;spinnerHeight_=height;spinnerDpi_=dpi;
+        const size_t count=static_cast<size_t>(width)*height;
+        spinnerSamples_.resize(count);spinnerFrame_.resize(count);
+        const float scale=std::max(.5f,dpi/96.0f);
+        const float radius=std::max(1.0f,(std::min(width,height)-26.0f*scale)/2.0f);
+        // The angular cap is roughly one rounded stroke radius long.
+        spinnerCap_=std::min(.25f,2.4f*scale/radius);
+        constexpr float tau=6.2831853071795864769f;
+        for(int y=0;y<height;++y)for(int x=0;x<width;++x)
+        {
+            const float dx=x+.5f-width/2.0f,dy=y+.5f-height/2.0f;
+            const float distance=std::abs(std::sqrt(dx*dx+dy*dy)-radius);
+            auto& sample=spinnerSamples_[static_cast<size_t>(y)*width+x];
+            sample.angle=std::atan2(dy,dx);
+            if(sample.angle<0)sample.angle+=tau;
+            // Analytic coverage over about one physical pixel gives
+            // antialiasing without discrete sub-arcs or stroke overdraw.
+            sample.core=1.0f-Smooth((distance-(2.0f*scale-.65f))/1.3f);
+            const float near=distance/(3.0f*scale),far=distance/(6.0f*scale);
+            sample.nearGlow=std::exp(-.5f*near*near);
+            sample.farGlow=std::exp(-.5f*far*far);
+        }
+    }
+
     void PaintStartupPlaceholder(HDC dc,const RECT& client)
     {
-        // A single continuous Classic background behind both the native
-        // controls and spinner, painted even before any WebView exists.
         const COLORREF bg=titleBar_.FrameBackground(),accent=titleBar_.FrameAccent();
-        desktop_title::Fill(dc,client,bg);
-        RECT area=StartupSpinnerArea(client);
-        const INT width=area.right-area.left,height=area.bottom-area.top;
-        if(width<=0||height<=0)return;
+        const RECT area=StartupSpinnerArea(client);
+        const int width=area.right-area.left,height=area.bottom-area.top;
+        if(width<=0||height<=0){desktop_title::Fill(dc,client,bg);return;}
+
+        // Paint only around the spinner. The spinner itself is one opaque
+        // offscreen blit, not a background erase followed by a visible
+        // intermediate frame. WM_PAINT clips these strips to its dirty rect.
+        const RECT outside[]={
+            {client.left,client.top,client.right,area.top},
+            {client.left,area.bottom,client.right,client.bottom},
+            {client.left,area.top,area.left,area.bottom},
+            {area.right,area.top,client.right,area.bottom}
+        };
+        for(const RECT& rect:outside)if(rect.right>rect.left&&rect.bottom>rect.top)
+            desktop_title::Fill(dc,rect,bg);
+        if(!RectVisible(dc,&area))return;
+
+        PrepareSpinner(width,height,GetDpiForWindow(hwnd_));
         BOOL animations=TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
-        const ULONGLONG now=GetTickCount64();
-        // Render just the small ring to a premultiplied offscreen bitmap.
-        // Its fading arc is antialiased, has soft glow layers, and its sweep
-        // length breathes while rotating. No solid track or hard static ring.
-        if(graphicsToken_)
+        const double seconds=std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        constexpr float pi=3.14159265358979323846f,tau=2*pi;
+        const double period=animations?.82:2.5;
+        const float head=static_cast<float>(tau*std::fmod(seconds,period)/period);
+        // Match WarRoom's conic-gradient ring: 16% gap and a full
+        // 84% trail, dim cyan through the theme accent to accent2 violet.
+        // The fixed sweep keeps total brightness steady during rotation.
+        constexpr float sweep=.84f*tau;
+        const COLORREF tail=desktop_title::Mix(bg,accent,35);
+        const COLORREF lead=RGB(165,139,255);
+        const float br=GetRValue(bg),bgc=GetGValue(bg),bb=GetBValue(bg);
+        const float tr=GetRValue(tail),tg=GetGValue(tail),tb=GetBValue(tail);
+        const float ar=GetRValue(accent),ag=GetGValue(accent),ab=GetBValue(accent);
+        const float lr=GetRValue(lead),lg=GetGValue(lead),lb=GetBValue(lead);
+        const std::uint32_t background=(static_cast<std::uint32_t>(br)<<16)|(static_cast<std::uint32_t>(bgc)<<8)|static_cast<std::uint32_t>(bb);
+        auto channel=[](float value){return static_cast<std::uint32_t>(std::clamp(value,0.0f,255.0f)+.5f);};
+        for(size_t i=0;i<spinnerSamples_.size();++i)
         {
-            Gdiplus::Bitmap bitmap(width,height,PixelFormat32bppPARGB);
-            if(bitmap.GetLastStatus()==Gdiplus::Ok)
-            {
-                Gdiplus::Graphics canvas(&bitmap);
-                canvas.Clear(Gdiplus::Color(255,GetRValue(bg),GetGValue(bg),GetBValue(bg)));
-                canvas.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-                canvas.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-                const Gdiplus::REAL scale=std::max(0.5f,GetDpiForWindow(hwnd_)/96.0f);
-                const Gdiplus::REAL diameter=std::max(1.0f,static_cast<float>(std::min(width,height))-26.0f*scale);
-                const Gdiplus::RectF bounds((width-diameter)/2.0f,(height-diameter)/2.0f,diameter,diameter);
-                constexpr double pi=3.14159265358979323846;
-                const ULONGLONG period=animations?1050:2500;
-                const double head=360.0*static_cast<double>(now%period)/period-90.0;
-                const double pulse=.5+.5*std::sin(2*pi*static_cast<double>(now%1700)/1700.0);
-                const double sweep=animations?108.0+106.0*pulse:155.0;
-                constexpr int segments=48;
-                const COLORREF tail=desktop_title::Mix(accent,RGB(165,139,255),54);
-                // Draw wide, low-alpha glow first and a crisp bright core last.
-                // Overlapping sub-arcs fade toward the tail, leaving no seams.
-                const float widths[]={18.0f,10.0f,4.0f};
-                const double opacities[]={.055,.13,.98};
-                for(int layer=0;layer<3;++layer)
-                    for(int i=0;i<segments;++i)
-                    {
-                        const double t=(i+1.0)/segments;
-                        const COLORREF color=desktop_title::Mix(tail,accent,static_cast<unsigned>(100*t));
-                        const COLORREF highlight=desktop_title::Mix(color,RGB(255,255,255),static_cast<unsigned>(17*t*t*t));
-                        const BYTE alpha=static_cast<BYTE>(255*opacities[layer]*std::pow(t,1.65));
-                        if(!alpha)continue;
-                        Gdiplus::Pen pen(Gdiplus::Color(alpha,GetRValue(highlight),GetGValue(highlight),GetBValue(highlight)),widths[layer]*scale);
-                        if(i==segments-1)pen.SetEndCap(Gdiplus::LineCapRound);
-                        const Gdiplus::REAL start=static_cast<Gdiplus::REAL>(head-sweep+sweep*i/segments);
-                        const Gdiplus::REAL length=static_cast<Gdiplus::REAL>(sweep/segments+(i+1<segments?.55:0.0));
-                        canvas.DrawArc(&pen,bounds,start,length);
-                    }
-                Gdiplus::Graphics target(dc);
-                target.DrawImage(&bitmap,static_cast<INT>(area.left),static_cast<INT>(area.top),width,height);
-                return;
-            }
+            const auto& sample=spinnerSamples_[i];
+            float back=head-sample.angle;
+            if(back<0)back+=tau;
+            // Move the leading cap across the angular seam continuously.
+            if(back>tau-spinnerCap_)back-=tau;
+            if(back>sweep){spinnerFrame_[i]=background;continue;}
+            const float headFade=Smooth((back+spinnerCap_)/spinnerCap_);
+            const float t=std::clamp(1.0f-std::max(0.0f,back)/sweep,0.0f,1.0f);
+            const float trail=Smooth(t)*headFade;
+            const float glow=(.20f*sample.nearGlow+.12f*sample.farGlow)*trail;
+            const float core=sample.core*.98f*trail;
+            const float alpha=glow+(1.0f-glow)*core;
+            const float mix=t<.50f?Smooth(t*2.0f):Smooth((t-.50f)*2.0f);
+            const float r=t<.50f?tr+(ar-tr)*mix:ar+(lr-ar)*mix;
+            const float g=t<.50f?tg+(ag-tg)*mix:ag+(lg-ag)*mix;
+            const float b=t<.50f?tb+(ab-tb)*mix:ab+(lb-ab)*mix;
+            spinnerFrame_[i]=(channel(br+(r-br)*alpha)<<16)|(channel(bgc+(g-bgc)*alpha)<<8)|channel(bb+(b-bb)*alpha);
         }
-        // Keep a functional indicator on a machine without GDI+.
-        const int stroke=std::max(1,desktop_title::Scale(5,GetDpiForWindow(hwnd_)));
-        InflateRect(&area,-stroke,-stroke);
-        if(area.right<=area.left||area.bottom<=area.top)return;
-        HPEN track=CreatePen(PS_SOLID,stroke,desktop_title::Mix(bg,accent,19));
-        HPEN active=CreatePen(PS_SOLID,stroke,accent);
-        if(track&&active)
-        {
-            const HGDIOBJ oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-            const HGDIOBJ oldPen=SelectObject(dc,track);
-            Ellipse(dc,area.left,area.top,area.right,area.bottom);
-            SelectObject(dc,active);
-            constexpr double pi=3.14159265358979323846;
-            const ULONGLONG period=animations?820:2500;
-            const double angle=2*pi*static_cast<double>(now%period)/static_cast<double>(period);
-            const double cx=(area.left+area.right)/2.0,cy=(area.top+area.bottom)/2.0;
-            const double radius=(area.right-area.left)/2.0;
-            auto point=[&](double a){return POINT{static_cast<LONG>(cx+radius*std::cos(a)),static_cast<LONG>(cy+radius*std::sin(a))};};
-            const POINT start=point(angle+pi*.70),end=point(angle);
-            Arc(dc,area.left,area.top,area.right,area.bottom,start.x,start.y,end.x,end.y);
-            SelectObject(dc,oldPen);SelectObject(dc,oldBrush);
-        }
-        if(track)DeleteObject(track);
-        if(active)DeleteObject(active);
+        BITMAPINFO bitmap{};
+        bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+        bitmap.bmiHeader.biWidth=width;bitmap.bmiHeader.biHeight=-height;
+        bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;
+        bitmap.bmiHeader.biCompression=BI_RGB;
+        // A single native blit presents the complete, already composited frame.
+        SetDIBitsToDevice(dc,area.left,area.top,width,height,0,0,0,height,
+            spinnerFrame_.data(),&bitmap,DIB_RGB_COLORS);
     }
 
     void SetStartupPlaceholder(bool active)
     {
         if(startupPlaceholder_==active)return;
         startupPlaceholder_=active;
-        if(active)SetTimer(hwnd_,2,33,nullptr);else KillTimer(hwnd_,2);
+        if(active)SetTimer(hwnd_,2,16,nullptr);else KillTimer(hwnd_,2);
         if(webViewController_)webViewController_->put_IsVisible(active?FALSE:TRUE);
         if(!fullscreen_)titleBar_.SetVisible(active||!htmlChromeReady_);
         ResizeWebView();
@@ -1233,7 +1255,11 @@ private:
     SavedPlacement placement_{};
     bool placementTracking_=false,placementSuspended_=false,placementDirty_=true;
     ULONGLONG placementSaveAt_=0;
-    ULONG_PTR graphicsToken_=0;
+    int spinnerWidth_=0,spinnerHeight_=0;
+    UINT spinnerDpi_=0;
+    float spinnerCap_=.08f;
+    std::vector<SpinnerSample> spinnerSamples_;
+    std::vector<std::uint32_t> spinnerFrame_;
     bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
     bool offlineResourceReady_=false,offlineResponseServed_=false,chromeOfflineNavigation_=false;
     std::wstring offlineUrl_,offlineHtml_;

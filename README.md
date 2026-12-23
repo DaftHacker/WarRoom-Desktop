@@ -123,9 +123,12 @@ connection overlay and spinner, with the same transparent HTML header and
 caption glyphs. The offline page uses the default palette until the trusted
 WebUI is connected; it does not need access to user theme preferences.
 A native spinner paints immediately on the continuous Classic background
-while the first WebView initializes and navigates. Its offscreen GDI+ ring is
-antialiased, with a fading, gently changing arc and layered glow; the visible
-native window controls remain usable throughout. A healthy backend that is still starting
+while the first WebView initializes and navigates. Its antialiased ring
+uses continuous angular and radial sampling to match the WebUI's 84% conic
+gradient trail with a small gap, cyan/violet color, and soft glow. A single
+opaque offscreen blit per frame avoids intermediate background erases and
+overlapping stroke segments. The visible native window controls remain
+usable throughout. A healthy backend that is still starting
 keeps a spinner-only screen; an unavailable backend displays the reconnect
 card. The offline overlay scrim covers the entire window behind the
 transparent controls (padding keeps the card below the title strip).
