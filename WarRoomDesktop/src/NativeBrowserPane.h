@@ -220,6 +220,8 @@ namespace native_browser
         }
 
         void SetContentBounds(const RECT& bounds){contentBounds_=bounds;hasContentBounds_=true;}
+        void SetResizeLayers(std::function<bool(HWND)> isZone,std::function<void()> raise)
+        {isResizeZone_=std::move(isZone);raiseResizeZones_=std::move(raise);}
 
         bool CanFullscreen()const
         {
@@ -273,7 +275,10 @@ namespace native_browser
             bool wanted=shown_&&active!=tabs_.end()&&active->second->controller
                 &&rect.right>rect.left&&rect.bottom>rect.top;
             const bool moved=!hasHostBounds_||!EqualRect(&appliedHostBounds_,&rect);
-            if(wanted&&(moved||GetWindow(host_,GW_HWNDPREV)!=nullptr))
+            bool obstructed=false;
+            for(HWND above=GetWindow(host_,GW_HWNDPREV);above;above=GetWindow(above,GW_HWNDPREV))
+                if(IsWindowVisible(above)&&(!isResizeZone_||!isResizeZone_(above))){obstructed=true;break;}
+            if(wanted&&(moved||obstructed))
             {
                 // HWND_TOP is within the owner's child z-order, not desktop
                 // topmost. Never activate the child or steal chat focus.
@@ -325,6 +330,7 @@ namespace native_browser
                 }
             }
             else if(GetWindowLongPtrW(host_,GWL_STYLE)&WS_VISIBLE)ShowWindow(host_,SW_HIDE);
+            if(raiseResizeZones_)raiseResizeZones_();
         }
 
     private:
@@ -638,6 +644,8 @@ namespace native_browser
         EventRegistrationToken messageToken_{},chatNavigationToken_{};
         bool heartbeatSeen_=false,fullscreen_=false;
         std::function<void(bool)> fullscreenRequest_;
+        std::function<bool(HWND)> isResizeZone_;
+        std::function<void()> raiseResizeZones_;
         ULONGLONG lastHeartbeat_=0;
         bool installed_=false,closed_=false,creating_=false,shown_=false;
         RECT bounds_{};

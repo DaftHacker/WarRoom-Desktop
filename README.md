@@ -133,6 +133,15 @@ on state changes. Only the negotiated current document can send
 backend. Site WebViews cannot use it. A top-level navigation clears negotiation
 and restores the native fallback until a new trusted header is ready.
 
+When HTML chrome is negotiated, no system-sized resize padding appears around
+the WebUI. A restored window keeps only the one-physical-pixel DWM corner
+hint. Nearly transparent native child hit zones occupy a narrow 5-DIP perimeter
+band, including L-shaped 10-DIP corner reach, and hand mouse-down to the
+standard Win32 sizing loop. Their nonzero alpha preserves input hit testing,
+not a visual stripe. They are hidden while maximized or fullscreen and stay
+above both WebViews without acting as popups. If the layered-window API fails,
+the native reserved-margin resize fallback remains available.
+
 The streamed/natively rendered browser pane uses the same WebView content
 rectangle as its coordinate origin. A negotiated HTML caption occupies WebUI
 layout itself, so no native caption offset is added a second time. Fullscreen

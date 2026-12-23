@@ -90,6 +90,7 @@
     <ClInclude Include="src\NativeBrowserPane.h" />
     <ClInclude Include="src\StartupConnection.h" />
     <ClInclude Include="src\NativeTitleBar.h" />
+    <ClInclude Include="src\NativeResizeZones.h" />
     <Image Include="src\warroom.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

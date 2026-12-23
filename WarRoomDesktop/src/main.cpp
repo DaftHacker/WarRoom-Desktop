@@ -8,6 +8,7 @@
 #include "NativeBrowserPane.h"
 #include "StartupConnection.h"
 #include "NativeTitleBar.h"
+#include "NativeResizeZones.h"
 #include <windowsx.h>
 #include <dwmapi.h>
 #pragma comment(lib,"dwmapi.lib")
@@ -205,6 +206,7 @@ public:
         }
 
         titleBar_.Install(hwnd_);
+        resizeZones_.Install(hwnd_);
         SyncDwmColors();SyncDwmCorners();
         SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
@@ -353,6 +355,9 @@ private:
         case WM_SYSCOLORCHANGE:
             titleBar_.Redraw();SyncDwmColors();break;
 
+        case desktop_resize::kFallbackMessage:
+            ResizeWebView();return 0;
+
         case native_browser::kExitFullscreenMessage:
             if(fullscreen_)SetBrowserFullscreen(false);
             return 0;
@@ -370,7 +375,7 @@ private:
             break;
 
         case WM_TIMER:
-            if(wParam==1){ browserPane_.Tick();TickConnection();return 0; }
+            if(wParam==1){ browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();return 0; }
             break;
 
         case WM_MOVE:
@@ -407,6 +412,7 @@ private:
         case WM_DESTROY:
             KillTimer(hwnd_,1);
             browserPane_.Shutdown();
+            resizeZones_.Shutdown();
             if (webViewController_)
             {
                 webViewController_->Close();
@@ -460,6 +466,8 @@ private:
                                 ConfigureWebView();
                                 browserPane_.Install(hwnd_,webView_.Get(),startUrl_,GetWebViewUserDataDirectory(L"ManagedBrowser"),
                                     [this](bool active){SetBrowserFullscreen(active);});
+                                browserPane_.SetResizeLayers([this](HWND hwnd){return resizeZones_.IsZone(hwnd);},
+                                    [this](){EnsureResizeZonesAbove();});
                                 ResizeWebView();
                                 InstallConnectionHandlers();
                                 if(localBackend_)TickConnection();
@@ -800,20 +808,32 @@ private:
     {
         if(fullscreen_||IsZoomed(hwnd_))return 0;
         const UINT dpi=GetDpiForWindow(hwnd_);
+        if(htmlChromeReady_&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
         return GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
     }
     int FrameY() const
     {
         if(fullscreen_||IsZoomed(hwnd_))return 0;
         const UINT dpi=GetDpiForWindow(hwnd_);
+        if(htmlChromeReady_&&resizeZones_.Available())return desktop_resize::Thickness(dpi);
         return GetSystemMetricsForDpi(SM_CYSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
+    }
+
+    void EnsureResizeZonesAbove()
+    {
+        if(!resizeZones_.Raise())PostMessageW(hwnd_,desktop_resize::kFallbackMessage,0,0);
     }
 
     void ResizeWebView()
     {
         if(!hwnd_)return;
         SyncDwmCorners();
-        const int side=FrameX(),edge=FrameY();
+        RECT client{};GetClientRect(hwnd_,&client);
+        resizeZones_.Layout(client,GetDpiForWindow(hwnd_),htmlChromeReady_&&!fullscreen_&&!IsZoomed(hwnd_)&&!IsIconic(hwnd_));
+        // HTML chrome fills the whole client. Keep the old reserved margin
+        // only if the layered native resize affordance cannot be created.
+        const bool overlay=htmlChromeReady_&&resizeZones_.Available();
+        const int side=overlay?0:FrameX(),edge=overlay?0:FrameY();
         titleBar_.SetFrameInsets(side,edge);
         if(!fullscreen_&&!htmlChromeReady_)titleBar_.Layout();
         if(!webViewController_)return;
@@ -831,6 +851,7 @@ private:
             browserPane_.SetContentBounds(bounds);
         }
         browserPane_.Resize();
+        EnsureResizeZonesAbove();
     }
 
     void HandleWebViewStartupError(HRESULT result)
@@ -871,6 +892,7 @@ private:
     LONG_PTR fullscreenStyle_=0;
     COLORREF dwmBackground_=CLR_INVALID,dwmText_=CLR_INVALID;
     DWM_WINDOW_CORNER_PREFERENCE dwmCorners_=DWMWCP_DEFAULT;
+    desktop_resize::Zones resizeZones_;
     desktop_title::Bar titleBar_;
     native_browser::Pane browserPane_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;
