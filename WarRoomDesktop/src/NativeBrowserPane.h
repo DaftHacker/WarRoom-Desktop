@@ -170,6 +170,13 @@ namespace native_browser
         {
             owner_=owner; chat_=chat; startOrigin_=Origin(startUrl); profile_=profile;
             if (!LocalOrigin(startOrigin_) || !chat_) return;
+            // Chat and browser controllers must not share the same HWND.
+            // A clipped native child is the browser's visual/input container;
+            // it sits only over the requested viewport and never becomes a popup.
+            host_=CreateWindowExW(0,L"STATIC",nullptr,
+                WS_CHILD|WS_CLIPSIBLINGS|WS_CLIPCHILDREN|SS_BLACKRECT,
+                0,0,0,0,owner_,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if(!host_)return;
             const HRESULT messageResult=chat_->add_WebMessageReceived(
                 Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT
@@ -184,7 +191,7 @@ namespace native_browser
                     if (message.size()<=4096) Handle(message);
                     return S_OK;
                 }).Get(), &messageToken_);
-            if(FAILED(messageResult))return;
+            if(FAILED(messageResult)){DestroyWindow(host_);host_=nullptr;return;}
             installed_=true;
             chat_->add_NavigationStarting(
                 Callback<ICoreWebView2NavigationStartingEventHandler>(
@@ -200,37 +207,90 @@ namespace native_browser
                 if (entry.second->controller) { entry.second->pending.clear();entry.second->controller->Close(); }
             tabs_.clear();
             environment_.Reset();
-            chat_.Reset();
+            if(host_&&IsWindow(host_))DestroyWindow(host_);
+            host_=nullptr;chat_.Reset();
         }
 
         void Tick()
         {
             if (shown_ && heartbeatSeen_ && GetTickCount64()-lastHeartbeat_>8000) { shown_=false;Resize(); }
+            else if(shown_)Resize();
+        }
+
+        void ParentMoved()
+        {
+            // The compositor also needs global parent-position updates when
+            // the desktop window moves without a size change.
+            for(auto& entry:tabs_)if(entry.second->controller)
+                entry.second->controller->NotifyParentWindowPositionChanged();
         }
 
         void Resize()
         {
-            if (!owner_ || closed_) return;
+            if (!owner_ || !host_ || closed_) return;
             RECT client{};
-            GetClientRect(owner_, &client);
+            if(!GetClientRect(owner_, &client))return;
             RECT rect{
                 std::clamp(bounds_.left,client.left,client.right),
                 std::clamp(bounds_.top,client.top,client.bottom),
                 std::clamp(bounds_.right,client.left,client.right),
                 std::clamp(bounds_.bottom,client.top,client.bottom)};
-            for(auto& entry: tabs_)
+            const auto active=tabs_.find(active_);
+            bool wanted=shown_&&active!=tabs_.end()&&active->second->controller
+                &&rect.right>rect.left&&rect.bottom>rect.top;
+            const bool moved=!hasHostBounds_||!EqualRect(&appliedHostBounds_,&rect);
+            if(wanted&&(moved||GetWindow(host_,GW_HWNDPREV)!=nullptr))
             {
-                const bool visible=shown_ && active_==entry.first && rect.right>rect.left && rect.bottom>rect.top;
-                if(entry.second->controller)
+                // HWND_TOP is within the owner's child z-order, not desktop
+                // topmost. Never activate the child or steal chat focus.
+                const UINT flags=SWP_NOACTIVATE|(moved?0:(SWP_NOMOVE|SWP_NOSIZE));
+                if(SetWindowPos(host_,HWND_TOP,rect.left,rect.top,rect.right-rect.left,
+                                rect.bottom-rect.top,flags))
                 {
-                    auto& tab=*entry.second;
-                    if(visible&&(!tab.hasBounds||!EqualRect(&tab.appliedBounds,&rect)))
-                    {
-                        tab.controller->put_Bounds(rect);tab.appliedBounds=rect;tab.hasBounds=true;
-                    }
-                    if(tab.visible!=visible){tab.controller->put_IsVisible(visible?TRUE:FALSE);tab.visible=visible;}
+                    lastHostError_=0;appliedHostBounds_=rect;hasHostBounds_=true;
+                    if(moved)ParentMoved();
+                }
+                else {lastHostError_=GetLastError();wanted=false;}
+            }
+            const RECT local{0,0,rect.right-rect.left,rect.bottom-rect.top};
+
+            // Hide nonselected controllers before showing the selected one.
+            for(auto& entry:tabs_)
+            {
+                auto& tab=*entry.second;
+                if(tab.controller&&tab.visible&&(!wanted||entry.first!=active_))
+                {
+                    lastVisibilityHr_=tab.controller->put_IsVisible(FALSE);
+                    if(SUCCEEDED(lastVisibilityHr_))tab.visible=false;
+                    else wanted=false;
                 }
             }
+            if(wanted)
+            {
+                auto& tab=*active->second;
+                if(!tab.hasBounds||!EqualRect(&tab.appliedBounds,&local))
+                {
+                    lastBoundsHr_=tab.controller->put_Bounds(local);
+                    if(SUCCEEDED(lastBoundsHr_))
+                    {tab.appliedBounds=local;tab.hasBounds=true;}
+                    else wanted=false;
+                }
+                if(wanted&&!tab.visible)
+                {
+                    lastVisibilityHr_=tab.controller->put_IsVisible(TRUE);
+                    if(SUCCEEDED(lastVisibilityHr_))tab.visible=true;
+                    else wanted=false;
+                }
+            }
+            if(wanted)
+            {
+                if(!(GetWindowLongPtrW(host_,GWL_STYLE)&WS_VISIBLE))
+                {
+                    if(SetWindowPos(host_,HWND_TOP,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW))lastHostError_=0;
+                    else lastHostError_=GetLastError();
+                }
+            }
+            else if(GetWindowLongPtrW(host_,GWL_STYLE)&WS_VISIBLE)ShowWindow(host_,SW_HIDE);
         }
 
     private:
@@ -254,6 +314,28 @@ namespace native_browser
             LPWSTR value=nullptr;
             if (!view || FAILED(view->get_DocumentTitle(&value)) || !value) return {};
             std::wstring result(value); CoTaskMemFree(value); return result;
+        }
+        std::wstring PaneStatus() const
+        {
+            BOOL controllerVisible=FALSE;
+            HRESULT query=E_HANDLE;
+            const auto active=tabs_.find(active_);
+            if(active!=tabs_.end()&&active->second->controller)
+                query=active->second->controller->get_IsVisible(&controllerVisible);
+            const auto& r=appliedHostBounds_;
+            const auto truth=[](bool value){return std::wstring(value?L"true":L"false");};
+            return L"{\"requested\":"+truth(shown_)+
+                   L",\"visible\":"+truth(host_&&IsWindowVisible(host_))+
+                   L",\"bounds\":{\"x\":"+std::to_wstring(r.left)+
+                   L",\"y\":"+std::to_wstring(r.top)+
+                   L",\"width\":"+std::to_wstring(r.right-r.left)+
+                   L",\"height\":"+std::to_wstring(r.bottom-r.top)+L"}"+
+                   L",\"controller_visible\":"+(SUCCEEDED(query)?truth(controllerVisible!=FALSE):L"null")+
+                   L",\"controller_query_hr\":"+std::to_wstring(static_cast<long>(query))+
+                   L",\"bounds_hr\":"+std::to_wstring(static_cast<long>(lastBoundsHr_))+
+                   L",\"visibility_hr\":"+std::to_wstring(static_cast<long>(lastVisibilityHr_))+
+                   L",\"host_error\":"+std::to_wstring(lastHostError_)+
+                   L",\"heartbeat_age_ms\":"+(heartbeatSeen_?std::to_wstring(GetTickCount64()-lastHeartbeat_):L"null")+L"}";
         }
         void Handle(const std::wstring& message)
         {
@@ -305,7 +387,7 @@ namespace native_browser
                 }
                 json+=L"],\"selected_tab\":";
                 json+=selected?Quote(active_):L"null";
-                json+=L"}";
+                json+=L",\"pane\":"+PaneStatus()+L"}";
                 Reply(id,true,json);return;
             }
             if(operation==L"new")
@@ -386,7 +468,8 @@ namespace native_browser
         }
         void CreateController(const std::wstring& id,const std::wstring& token)
         {
-            const HRESULT hr=environment_->CreateCoreWebView2Controller(owner_,
+            if(!host_||!IsWindow(host_)){creating_=false;Error(id,L"Native browser host window unavailable.");return;}
+            const HRESULT hr=environment_->CreateCoreWebView2Controller(host_,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [this,id,token](HRESULT result,ICoreWebView2Controller* controller)->HRESULT
                 {
@@ -470,7 +553,11 @@ namespace native_browser
                 }).Get(),&registration);
         }
 
-        HWND owner_=nullptr;
+        HWND owner_=nullptr,host_=nullptr;
+        RECT appliedHostBounds_{};
+        bool hasHostBounds_=false;
+        HRESULT lastBoundsHr_=S_OK,lastVisibilityHr_=S_OK;
+        DWORD lastHostError_=0;
         ComPtr<ICoreWebView2> chat_;
         ComPtr<ICoreWebView2Environment> environment_;
         EventRegistrationToken messageToken_{},chatNavigationToken_{};

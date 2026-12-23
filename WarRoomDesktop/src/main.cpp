@@ -180,7 +180,7 @@ public:
             0,
             kWindowClassName,
             kWindowTitle,
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             kInitialWidth,
@@ -255,6 +255,11 @@ private:
         case WM_TIMER:
             if(wParam==1){ browserPane_.Tick();TickConnection();return 0; }
             break;
+
+        case WM_MOVE:
+            if(webViewController_)webViewController_->NotifyParentWindowPositionChanged();
+            browserPane_.ParentMoved();
+            return 0;
 
         case WM_SIZE:
             ResizeWebView();

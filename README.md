@@ -130,7 +130,14 @@ tab (or null), even after a chat UI reconnect. The relay supplies a syntacticall
 valid 24-hex dummy tab token; it does not open, close, select or navigate a tab.
 Reconnecting viewers can reattach to those tab IDs instead of creating a new tab.
 The host retains tabs when it hides the pane, and a renewed bounds message
-restores its visibility. Fixed semantic observations are
+restores its visibility. The native browser controllers live inside a
+dedicated clipped child HWND, while the chat controller remains in its original
+host. Native viewport bounds are local to the child; the child is raised only
+within the desktop window (never topmost across the desktop, never activated by
+the geometry update). This avoids relying on WebView2 sibling controller
+z-order. The read-only registry also returns a bounded `pane` diagnostic object
+with requested/visible state, child bounds, controller visibility, HRESULTs and
+heartbeat age. No navigation or tab mutation is performed by this observation. Fixed semantic observations are
 rejected while loading, for a mismatched expected URL or approved origin, or if
 the page navigates during the observation.
 
