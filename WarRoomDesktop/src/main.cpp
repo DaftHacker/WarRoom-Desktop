@@ -7,6 +7,8 @@
 #include "resource.h"
 #include "NativeBrowserPane.h"
 #include "StartupConnection.h"
+#include "NativeTitleBar.h"
+#include <windowsx.h>
 
 #include <iterator>
 #include <future>
@@ -150,7 +152,7 @@ public:
 
         WNDCLASSEXW windowClass{};
         windowClass.cbSize = sizeof(windowClass);
-        windowClass.style = CS_HREDRAW | CS_VREDRAW;
+        windowClass.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
         windowClass.lpfnWndProc = &WarRoomDesktopApp::WindowProcedure;
         windowClass.hInstance = instance_;
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -198,6 +200,8 @@ public:
             return 1;
         }
 
+        titleBar_.Install(hwnd_);
+        SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
         UpdateWindow(hwnd_);
         InitializeWebView();
@@ -252,6 +256,57 @@ private:
     {
         switch (message)
         {
+        case WM_NCCALCSIZE:
+        {
+            // Keep the system resize frame, maximize/work-area geometry and
+            // taskbar styles. Remove only the stock caption from client layout.
+            RECT* rect=wParam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]:
+                                reinterpret_cast<RECT*>(lParam);
+            const LONG top=rect->top;
+            DefWindowProcW(hwnd_,message,wParam,lParam);
+            const UINT dpi=GetDpiForWindow(hwnd_);
+            rect->top=std::max(top,rect->top-GetSystemMetricsForDpi(SM_CYCAPTION,dpi?dpi:96));
+            return 0;
+        }
+
+        case WM_NCHITTEST:
+        {
+            POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
+            ScreenToClient(hwnd_,&pt);
+            RECT client{};GetClientRect(hwnd_,&client);
+            if(PtInRect(&client,pt))
+            {
+                if(pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
+                return HTCLIENT;
+            }
+            return DefWindowProcW(hwnd_,message,wParam,lParam);
+        }
+
+        case WM_PAINT:
+        {
+            PAINTSTRUCT paint{};
+            HDC dc=BeginPaint(hwnd_,&paint);
+            RECT client{};GetClientRect(hwnd_,&client);
+            titleBar_.Paint(dc,client);
+            EndPaint(hwnd_,&paint);
+            return 0;
+        }
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_DRAWITEM:
+            if(titleBar_.Draw(reinterpret_cast<const DRAWITEMSTRUCT*>(lParam)))return TRUE;
+            break;
+
+        case WM_COMMAND:
+            if(titleBar_.Command(wParam))return 0;
+            break;
+
+        case WM_SETTINGCHANGE:
+        case WM_SYSCOLORCHANGE:
+            titleBar_.Redraw();break;
+
         case WM_TIMER:
             if(wParam==1){ browserPane_.Tick();TickConnection();return 0; }
             break;
@@ -262,6 +317,7 @@ private:
             return 0;
 
         case WM_SIZE:
+            titleBar_.Layout();
             ResizeWebView();
             return 0;
 
@@ -276,6 +332,7 @@ private:
                 suggestedBounds->right - suggestedBounds->left,
                 suggestedBounds->bottom - suggestedBounds->top,
                 SWP_NOZORDER | SWP_NOACTIVATE);
+            titleBar_.Layout();
             ResizeWebView();
             return 0;
         }
@@ -368,15 +425,17 @@ private:
             Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                 [this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT
                 {
-                    if(!waitingForBackend_||!waitingPageShown_)return S_OK;
                     LPWSTR source=nullptr,value=nullptr;
                     if(FAILED(args->get_Source(&source))||!source)return S_OK;
-                    const bool localPage=std::wstring(source)==L"about:blank";
+                    const std::wstring messageOrigin(source);
+                    const bool trusted=native_browser::Origin(messageOrigin)==native_browser::Origin(startUrl_);
+                    const bool localPage=messageOrigin==L"about:blank"&&waitingForBackend_&&waitingPageShown_;
                     CoTaskMemFree(source);
-                    if(!localPage||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
-                    const bool retry=std::wstring(value)==L"WR_DESKTOP_RETRY/1";
-                    CoTaskMemFree(value);
-                    if(retry){nextProbe_=0;TickConnection();}
+                    if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
+                    const std::wstring message(value);CoTaskMemFree(value);
+                    if(trusted&&!waitingForBackend_&&message.size()<=80)
+                        titleBar_.ApplyTheme(native_browser::Split(message,L'\t'));
+                    else if(localPage&&message==L"WR_DESKTOP_RETRY/1"){nextProbe_=0;TickConnection();}
                     return S_OK;
                 }).Get(),&registration);
         webView_->add_NavigationStarting(
@@ -412,6 +471,7 @@ private:
     {
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
         waitingState_=state;waitingPageShown_=true;
+        titleBar_.DefaultTheme();
         const auto page=startup_connection::Page(state);
         if(FAILED(webView_->NavigateToString(page.c_str())))waitingPageShown_=false;
     }
@@ -483,7 +543,9 @@ private:
         RECT bounds{};
         if (GetClientRect(hwnd_, &bounds))
         {
+            bounds.top=std::min(bounds.bottom,static_cast<LONG>(titleBar_.Height()));
             webViewController_->put_Bounds(bounds);
+            browserPane_.SetContentTop(bounds.top);
         }
         browserPane_.Resize();
     }
@@ -516,6 +578,7 @@ private:
     UINT64 webUiNavigation_=0;
     std::wstring executableDirectory_;
     std::wstring startUrl_;
+    desktop_title::Bar titleBar_;
     native_browser::Pane browserPane_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;
     ComPtr<ICoreWebView2Controller> webViewController_;

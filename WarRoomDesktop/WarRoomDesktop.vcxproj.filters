@@ -21,6 +21,9 @@
   <ItemGroup>
     <None Include="packages.config" />
     <ClInclude Include="src\resource.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\NativeBrowserPane.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\StartupConnection.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\NativeTitleBar.h"><Filter>Source Files</Filter></ClInclude>
     <ResourceCompile Include="src\warroom.rc"><Filter>Source Files</Filter></ResourceCompile>
     <Image Include="src\warroom.ico"><Filter>Source Files</Filter></Image>
   </ItemGroup>

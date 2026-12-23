@@ -217,6 +217,8 @@ namespace native_browser
             else if(shown_)Resize();
         }
 
+        void SetContentTop(LONG top){contentTop_=std::max(0L,top);}
+
         void ParentMoved()
         {
             // The compositor also needs global parent-position updates when
@@ -230,11 +232,12 @@ namespace native_browser
             if (!owner_ || !host_ || closed_) return;
             RECT client{};
             if(!GetClientRect(owner_, &client))return;
+            const LONG origin=std::clamp(contentTop_,client.top,client.bottom);
             RECT rect{
                 std::clamp(bounds_.left,client.left,client.right),
-                std::clamp(bounds_.top,client.top,client.bottom),
+                std::clamp(bounds_.top+origin,origin,client.bottom),
                 std::clamp(bounds_.right,client.left,client.right),
-                std::clamp(bounds_.bottom,client.top,client.bottom)};
+                std::clamp(bounds_.bottom+origin,origin,client.bottom)};
             const auto active=tabs_.find(active_);
             bool wanted=shown_&&active!=tabs_.end()&&active->second->controller
                 &&rect.right>rect.left&&rect.bottom>rect.top;
@@ -554,6 +557,7 @@ namespace native_browser
         }
 
         HWND owner_=nullptr,host_=nullptr;
+        LONG contentTop_=0;
         RECT appliedHostBounds_{};
         bool hasHostBounds_=false;
         HRESULT lastBoundsHr_=S_OK,lastVisibilityHr_=S_OK;
