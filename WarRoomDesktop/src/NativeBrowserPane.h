@@ -219,7 +219,7 @@ namespace native_browser
             else if(shown_)Resize();
         }
 
-        void SetContentTop(LONG top){contentTop_=std::max(0L,top);}
+        void SetContentBounds(const RECT& bounds){contentBounds_=bounds;hasContentBounds_=true;}
 
         bool CanFullscreen()const
         {
@@ -255,12 +255,19 @@ namespace native_browser
             if (!owner_ || !host_ || closed_) return;
             RECT client{};
             if(!GetClientRect(owner_, &client))return;
-            const LONG origin=std::clamp(contentTop_,client.top,client.bottom);
+            RECT content=client;
+            if(hasContentBounds_)
+            {
+                content.left=std::clamp(contentBounds_.left,client.left,client.right);
+                content.top=std::clamp(contentBounds_.top,client.top,client.bottom);
+                content.right=std::clamp(contentBounds_.right,content.left,client.right);
+                content.bottom=std::clamp(contentBounds_.bottom,content.top,client.bottom);
+            }
             RECT rect{
-                std::clamp(bounds_.left,client.left,client.right),
-                std::clamp(bounds_.top+origin,origin,client.bottom),
-                std::clamp(bounds_.right,client.left,client.right),
-                std::clamp(bounds_.bottom+origin,origin,client.bottom)};
+                std::clamp(bounds_.left+content.left,content.left,content.right),
+                std::clamp(bounds_.top+content.top,content.top,content.bottom),
+                std::clamp(bounds_.right+content.left,content.left,content.right),
+                std::clamp(bounds_.bottom+content.top,content.top,content.bottom)};
             if(fullscreen_)rect=client;
             const auto active=tabs_.find(active_);
             bool wanted=shown_&&active!=tabs_.end()&&active->second->controller
@@ -620,7 +627,8 @@ namespace native_browser
         }
 
         HWND owner_=nullptr,host_=nullptr;
-        LONG contentTop_=0;
+        RECT contentBounds_{};
+        bool hasContentBounds_=false;
         RECT appliedHostBounds_{};
         bool hasHostBounds_=false;
         HRESULT lastBoundsHr_=S_OK,lastVisibilityHr_=S_OK;

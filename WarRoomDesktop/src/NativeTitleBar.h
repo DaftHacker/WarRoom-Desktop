@@ -44,8 +44,10 @@ namespace desktop_title
     {
     public:
         UINT Dpi()const {return owner_?GetDpiForWindow(owner_):96;}
-        int Height()const{return Scale(36,Dpi());}
-        int ButtonWidth()const{return Scale(46,Dpi());}
+        int CaptionHeight()const{return Scale(36,Dpi());}
+        int Height()const{return CaptionHeight()+topInset_;}
+        int ButtonWidth(const RECT& client)const{return static_cast<int>(std::min(static_cast<LONG>(Scale(46,Dpi())),std::max(0L,client.right-2*sideInset_)/3));}
+        void SetFrameInsets(int side,int top){sideInset_=std::max(0,side);topInset_=std::max(0,top);}
 
         void Install(HWND owner)
         {
@@ -73,10 +75,12 @@ namespace desktop_title
         {
             if(!owner_)return;
             RECT rect{};GetClientRect(owner_,&rect);
-            const int width=ButtonWidth(),height=Height();
+            const int width=ButtonWidth(rect);
+            const LONG top=std::min(rect.bottom,static_cast<LONG>(topInset_));
+            const int height=static_cast<int>(std::max(0L,std::min(rect.bottom-top,static_cast<LONG>(CaptionHeight()))));
             for(int i=0;i<3;++i)if(buttons_[i])
-                SetWindowPos(buttons_[i],nullptr,std::max(0L,rect.right-(3-i)*width),
-                    0,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+                SetWindowPos(buttons_[i],nullptr,std::max(static_cast<LONG>(sideInset_),rect.right-sideInset_-(3-i)*width),
+                    top,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
             if(buttons_[1])
             {
                 const wchar_t* name=IsZoomed(owner_)?L"Restore":L"Maximize";
@@ -90,7 +94,7 @@ namespace desktop_title
         {
             if(!owner_)return false;
             RECT client{};GetClientRect(owner_,&client);
-            return pt.y>=0&&pt.y<Height()&&pt.x>=client.right-3*ButtonWidth()&&pt.x<client.right;
+            return pt.y>=topInset_&&pt.y<Height()&&pt.x>=client.right-sideInset_-3*ButtonWidth(client)&&pt.x<client.right-sideInset_;
         }
 
         bool ApplyTheme(const std::vector<std::wstring>& fields)
@@ -112,10 +116,14 @@ namespace desktop_title
         void Redraw()const
         {
             if(!owner_)return;
-            RECT rect{};GetClientRect(owner_,&rect);rect.bottom=std::min(rect.bottom,static_cast<LONG>(Height()));
-            InvalidateRect(owner_,&rect,FALSE);
+            // The frame margins are also client-painted. A theme change must
+            // update all exposed parent regions (children stay clipped).
+            InvalidateRect(owner_,nullptr,FALSE);
             for(HWND button:buttons_)if(button)InvalidateRect(button,nullptr,FALSE);
         }
+
+        COLORREF FrameBackground()const{return Background();}
+        COLORREF FrameText()const{return Foreground();}
 
         void Paint(HDC dc,const RECT& client)
         {
@@ -124,12 +132,12 @@ namespace desktop_title
             RECT bar=client;bar.bottom=std::min(client.bottom,static_cast<LONG>(Height()));
             RECT separator{bar.left,std::max(bar.top,bar.bottom-1),bar.right,bar.bottom};
             Fill(dc,separator,HighContrast()?GetSysColor(COLOR_WINDOWTEXT):line_);
-            const int size=Scale(18,Dpi()),x=Scale(12,Dpi());
+            const int size=Scale(18,Dpi()),x=sideInset_+Scale(12,Dpi());
             HICON icon=reinterpret_cast<HICON>(GetClassLongPtrW(owner_,GCLP_HICONSM));
             if(!icon)icon=reinterpret_cast<HICON>(GetClassLongPtrW(owner_,GCLP_HICON));
-            if(icon)DrawIconEx(dc,x,(Height()-size)/2,icon,size,size,0,nullptr,DI_NORMAL);
-            RECT title{x+(icon?size+Scale(8,Dpi()):0),0,
-                       std::max(0L,client.right-3*ButtonWidth()-Scale(8,Dpi())),bar.bottom};
+            if(icon&&bar.bottom-topInset_>=size)DrawIconEx(dc,x,topInset_+(CaptionHeight()-size)/2,icon,size,size,0,nullptr,DI_NORMAL);
+            RECT title{x+(icon?size+Scale(8,Dpi()):0),topInset_,
+                       std::max(0L,client.right-sideInset_-3*ButtonWidth(client)-Scale(8,Dpi())),bar.bottom};
             if(title.right<=title.left)return;
             HFONT font=CreateFontW(-Scale(14,Dpi()),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,
                        DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
@@ -227,6 +235,7 @@ namespace desktop_title
             return DefSubclassProc(hwnd,msg,w,l);
         }
 
+        int sideInset_=0,topInset_=0;
         HWND owner_=nullptr,hover_=nullptr;
         HWND buttons_[3]{};
         COLORREF background_=RGB(7,12,21),text_=RGB(242,247,255),accent_=RGB(88,170,255),line_=RGB(37,48,62);

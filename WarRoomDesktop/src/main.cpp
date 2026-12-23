@@ -9,6 +9,8 @@
 #include "StartupConnection.h"
 #include "NativeTitleBar.h"
 #include <windowsx.h>
+#include <dwmapi.h>
+#pragma comment(lib,"dwmapi.lib")
 
 #include <iterator>
 #include <future>
@@ -200,7 +202,10 @@ public:
             return 1;
         }
 
+        const DWORD noBorder=DWMWA_COLOR_NONE;
+        DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&noBorder,sizeof(noBorder));
         titleBar_.Install(hwnd_);
+        SyncDwmColors();
         SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
         UpdateWindow(hwnd_);
@@ -258,17 +263,26 @@ private:
         {
         case WM_NCCALCSIZE:
         {
-            if(fullscreen_)return 0;
-            // Keep the system resize frame, maximize/work-area geometry and
-            // taskbar styles. Remove only the stock caption from client layout.
-            RECT* rect=wParam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]:
-                                reinterpret_cast<RECT*>(lParam);
-            const LONG top=rect->top;
-            DefWindowProcW(hwnd_,message,wParam,lParam);
-            const UINT dpi=GetDpiForWindow(hwnd_);
-            rect->top=std::max(top,rect->top-GetSystemMetricsForDpi(SM_CYCAPTION,dpi?dpi:96));
+            // The entire ordinary window is our client frame. No DWM caption
+            // strip can remain above the themed title. On maximize, exclude
+            // the system overhang and respect the monitor's work area.
+            if(!fullscreen_&&IsZoomed(hwnd_))
+            {
+                RECT* rect=wParam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]:
+                                    reinterpret_cast<RECT*>(lParam);
+                MONITORINFO info{sizeof(MONITORINFO)};
+                RECT work{};
+                if(GetMonitorInfoW(MonitorFromRect(rect,MONITOR_DEFAULTTONEAREST),&info)&&
+                   IntersectRect(&work,rect,&info.rcWork))*rect=work;
+            }
             return 0;
         }
+
+        case WM_NCPAINT:
+            return 0;
+
+        case WM_NCACTIVATE:
+            return DefWindowProcW(hwnd_,message,wParam,-1);
 
         case WM_NCHITTEST:
         {
@@ -278,6 +292,20 @@ private:
             RECT client{};GetClientRect(hwnd_,&client);
             if(PtInRect(&client,pt))
             {
+                if(!IsZoomed(hwnd_))
+                {
+                    const int x=FrameX(),y=FrameY();
+                    const bool left=pt.x<client.left+x,right=pt.x>=client.right-x,
+                               top=pt.y<client.top+y,bottom=pt.y>=client.bottom-y;
+                    if(top&&left)return HTTOPLEFT;
+                    if(top&&right)return HTTOPRIGHT;
+                    if(bottom&&left)return HTBOTTOMLEFT;
+                    if(bottom&&right)return HTBOTTOMRIGHT;
+                    if(left)return HTLEFT;
+                    if(right)return HTRIGHT;
+                    if(top)return HTTOP;
+                    if(bottom)return HTBOTTOM;
+                }
                 if(pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
                 return HTCLIENT;
             }
@@ -308,7 +336,7 @@ private:
 
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
-            titleBar_.Redraw();break;
+            titleBar_.Redraw();SyncDwmColors();break;
 
         case native_browser::kExitFullscreenMessage:
             if(fullscreen_)SetBrowserFullscreen(false);
@@ -336,7 +364,6 @@ private:
             return 0;
 
         case WM_SIZE:
-            if(!fullscreen_)titleBar_.Layout();
             ResizeWebView();
             return 0;
 
@@ -352,7 +379,6 @@ private:
                 suggestedBounds->right - suggestedBounds->left,
                 suggestedBounds->bottom - suggestedBounds->top,
                 SWP_NOZORDER | SWP_NOACTIVATE);
-            titleBar_.Layout();
             ResizeWebView();
             return 0;
         }
@@ -456,7 +482,13 @@ private:
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
                     if(trusted&&!waitingForBackend_&&message.size()<=80)
-                        titleBar_.ApplyTheme(native_browser::Split(message,L'\t'));
+                    {
+                        if(titleBar_.ApplyTheme(native_browser::Split(message,L'\t')))
+                        {
+                            SyncDwmColors();
+                            webView_->PostWebMessageAsString(L"WR_NATIVE_BROWSER/1\ttheme\tsynced");
+                        }
+                    }
                     else if(localPage&&message==L"WR_DESKTOP_RETRY/1"){nextProbe_=0;TickConnection();}
                     return S_OK;
                 }).Get(),&registration);
@@ -493,7 +525,7 @@ private:
     {
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
         waitingState_=state;waitingPageShown_=true;
-        titleBar_.DefaultTheme();
+        titleBar_.DefaultTheme();SyncDwmColors();
         const auto page=startup_connection::Page(state);
         if(FAILED(webView_->NavigateToString(page.c_str())))waitingPageShown_=false;
     }
@@ -631,19 +663,45 @@ private:
         }
     }
 
+    void SyncDwmColors()
+    {
+        const COLORREF background=titleBar_.FrameBackground(),text=titleBar_.FrameText();
+        if(dwmBackground_!=background){DwmSetWindowAttribute(hwnd_,DWMWA_CAPTION_COLOR,&background,sizeof(background));dwmBackground_=background;}
+        if(dwmText_!=text){DwmSetWindowAttribute(hwnd_,DWMWA_TEXT_COLOR,&text,sizeof(text));dwmText_=text;}
+    }
+
+    int FrameX() const
+    {
+        if(fullscreen_||IsZoomed(hwnd_))return 0;
+        const UINT dpi=GetDpiForWindow(hwnd_);
+        return GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
+    }
+    int FrameY() const
+    {
+        if(fullscreen_||IsZoomed(hwnd_))return 0;
+        const UINT dpi=GetDpiForWindow(hwnd_);
+        return GetSystemMetricsForDpi(SM_CYSIZEFRAME,dpi?dpi:96)+GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi?dpi:96);
+    }
+
     void ResizeWebView()
     {
-        if (!hwnd_ || !webViewController_)
-        {
-            return;
-        }
-
+        if(!hwnd_)return;
+        const int side=FrameX(),edge=FrameY();
+        titleBar_.SetFrameInsets(side,edge);
+        if(!fullscreen_)titleBar_.Layout();
+        if(!webViewController_)return;
         RECT bounds{};
-        if (GetClientRect(hwnd_, &bounds))
+        if(GetClientRect(hwnd_,&bounds))
         {
-            bounds.top=fullscreen_?0:std::min(bounds.bottom,static_cast<LONG>(titleBar_.Height()));
+            if(!fullscreen_)
+            {
+                bounds.left=std::min(bounds.right,static_cast<LONG>(side));
+                bounds.top=std::min(bounds.bottom,static_cast<LONG>(titleBar_.Height()));
+                bounds.right=std::max(bounds.left,bounds.right-side);
+                bounds.bottom=std::max(bounds.top,bounds.bottom-edge);
+            }
             webViewController_->put_Bounds(bounds);
-            browserPane_.SetContentTop(bounds.top);
+            browserPane_.SetContentBounds(bounds);
         }
         browserPane_.Resize();
     }
@@ -680,6 +738,7 @@ private:
     WINDOWPLACEMENT fullscreenPlacement_{sizeof(WINDOWPLACEMENT)};
     RECT fullscreenWindowRect_{};
     LONG_PTR fullscreenStyle_=0;
+    COLORREF dwmBackground_=CLR_INVALID,dwmText_=CLR_INVALID;
     desktop_title::Bar titleBar_;
     native_browser::Pane browserPane_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;

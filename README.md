@@ -114,16 +114,21 @@ WebView2 uses the installed Microsoft Edge WebView2 Runtime to render pages. The
 ## Native themed title bar
 
 The Windows C++ host draws its own title area using native controls and keeps
-the system resize frame, taskbar identity and caption drag/double-click behavior.
-Minimize, maximize/restore and close are accessible Win32 buttons. The WebUI
-and native browser viewport begin below the same DPI-scaled title bar; the
+the system resize styles, taskbar identity and caption drag/double-click behavior.
+The frame itself is entirely client-painted, including the DPI-aware resize
+margins on restored windows. Maximized windows respect the monitor work area.
+The old DWM accent border is disabled and the DWM caption color also matches
+the active theme on Windows 11.
+Minimize, maximize/restore and close are accessible Win32 buttons. The WebUI and native browser viewport begin within the same DPI-scaled content
+rectangle (below the title bar and inside the restored resize margins); the
 native controller remains clipped to the requested browser rectangle.
 
 A trusted configured loopback WebUI can send
 `WR_NATIVE_BROWSER/1\ttheme\t#RRGGBB\t#RRGGBB\t#RRGGBB` (background,
 text, accent) and an optional fourth `#RRGGBB` divider color. These are exact
 six-digit colors, not CSS expressions; malformed or unrelated messages are
-ignored, and unrelated sites cannot change the chrome. The disconnected
+ignored, and unrelated sites cannot change the chrome. Accepted theme messages
+receive a native `theme\tsynced` event; unchanged colors do not trigger redraws. The disconnected
 page uses the same dark default title background until the WebUI supplies
 its active theme. Standard Windows high contrast colors take priority.
 
