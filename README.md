@@ -115,10 +115,13 @@ WebView2 uses the installed Microsoft Edge WebView2 Runtime to render pages. The
 
 The Windows C++ host draws its own title area using native controls and keeps
 the system resize styles, taskbar identity and caption drag/double-click behavior.
-The frame itself is entirely client-painted, including the DPI-aware resize
-margins on restored windows. Maximized windows respect the monitor work area.
-The old DWM accent border is disabled and the DWM caption color also matches
-the active theme on Windows 11.
+The stock `WS_CAPTION` style is removed, including on fullscreen restoration,
+and activation never delegates to stock nonclient caption painting. Restored
+windows retain a uniform one-physical-pixel nonclient border with the exact
+active background color; the custom resize margins and all controls use the
+client theme. Windows 11 DWM is asked for standard `DWMWCP_ROUND` rounding
+on all four normal window corners, respecting OS snap policy. Maximized and
+fullscreen windows stay square and respect their work/monitor area respectively.
 Minimize, maximize/restore and close are accessible Win32 buttons. The WebUI and native browser viewport begin within the same DPI-scaled content
 rectangle (below the title bar and inside the restored resize margins); the
 native controller remains clipped to the requested browser rectangle.

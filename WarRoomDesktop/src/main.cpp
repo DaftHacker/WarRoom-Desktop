@@ -180,11 +180,13 @@ public:
             return 1;
         }
 
+        // The client owns all caption chrome; retaining WS_CAPTION lets DWM
+        // redraw stock buttons even after our nonclient calculations.
         hwnd_ = CreateWindowExW(
-            0,
+            WS_EX_APPWINDOW,
             kWindowClassName,
             kWindowTitle,
-            WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+            (WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             kInitialWidth,
@@ -202,10 +204,8 @@ public:
             return 1;
         }
 
-        const DWORD noBorder=DWMWA_COLOR_NONE;
-        DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&noBorder,sizeof(noBorder));
         titleBar_.Install(hwnd_);
-        SyncDwmColors();
+        SyncDwmColors();SyncDwmCorners();
         SetWindowPos(hwnd_,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : showCommand);
         UpdateWindow(hwnd_);
@@ -263,18 +263,20 @@ private:
         {
         case WM_NCCALCSIZE:
         {
-            // The entire ordinary window is our client frame. No DWM caption
-            // strip can remain above the themed title. On maximize, exclude
-            // the system overhang and respect the monitor's work area.
-            if(!fullscreen_&&IsZoomed(hwnd_))
+            // Fullscreen consumes the monitor. Normal windows retain a
+            // uniform one-physical-pixel nonclient border so Windows 11 can
+            // apply its own four-corner rounding to our custom client frame.
+            if(fullscreen_)return 0;
+            RECT* rect=wParam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]:
+                                reinterpret_cast<RECT*>(lParam);
+            if(IsZoomed(hwnd_))
             {
-                RECT* rect=wParam?&reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0]:
-                                    reinterpret_cast<RECT*>(lParam);
                 MONITORINFO info{sizeof(MONITORINFO)};
                 RECT work{};
                 if(GetMonitorInfoW(MonitorFromRect(rect,MONITOR_DEFAULTTONEAREST),&info)&&
                    IntersectRect(&work,rect,&info.rcWork))*rect=work;
             }
+            else if(rect->right-rect->left>2&&rect->bottom-rect->top>2)InflateRect(rect,-1,-1);
             return 0;
         }
 
@@ -282,7 +284,17 @@ private:
             return 0;
 
         case WM_NCACTIVATE:
-            return DefWindowProcW(hwnd_,message,wParam,-1);
+            // Our title never delegates activation-time painting to the stock
+            // caption. The system may still activate/deactivate this window.
+            return TRUE;
+
+        case WM_NCLBUTTONDBLCLK:
+            if(!fullscreen_&&wParam==HTCAPTION)
+            {
+                SendMessageW(hwnd_,WM_SYSCOMMAND,IsZoomed(hwnd_)?SC_RESTORE:SC_MAXIMIZE,0);
+                return 0;
+            }
+            break;
 
         case WM_NCHITTEST:
         {
@@ -290,22 +302,24 @@ private:
             POINT pt{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)};
             ScreenToClient(hwnd_,&pt);
             RECT client{};GetClientRect(hwnd_,&client);
+            if(!IsZoomed(hwnd_)&&pt.x>=client.left-1&&pt.x<client.right+1&&
+               pt.y>=client.top-1&&pt.y<client.bottom+1)
+            {
+                // Include the uniform nonclient pixel in the resize hit zones.
+                const int x=FrameX(),y=FrameY();
+                const bool left=pt.x<client.left+x,right=pt.x>=client.right-x,
+                           top=pt.y<client.top+y,bottom=pt.y>=client.bottom-y;
+                if(top&&left)return HTTOPLEFT;
+                if(top&&right)return HTTOPRIGHT;
+                if(bottom&&left)return HTBOTTOMLEFT;
+                if(bottom&&right)return HTBOTTOMRIGHT;
+                if(left)return HTLEFT;
+                if(right)return HTRIGHT;
+                if(top)return HTTOP;
+                if(bottom)return HTBOTTOM;
+            }
             if(PtInRect(&client,pt))
             {
-                if(!IsZoomed(hwnd_))
-                {
-                    const int x=FrameX(),y=FrameY();
-                    const bool left=pt.x<client.left+x,right=pt.x>=client.right-x,
-                               top=pt.y<client.top+y,bottom=pt.y>=client.bottom-y;
-                    if(top&&left)return HTTOPLEFT;
-                    if(top&&right)return HTTOPRIGHT;
-                    if(bottom&&left)return HTBOTTOMLEFT;
-                    if(bottom&&right)return HTBOTTOMRIGHT;
-                    if(left)return HTLEFT;
-                    if(right)return HTRIGHT;
-                    if(top)return HTTOP;
-                    if(bottom)return HTBOTTOM;
-                }
                 if(pt.y<titleBar_.Height()&&!titleBar_.IsButtonPoint(pt))return HTCAPTION;
                 return HTCLIENT;
             }
@@ -608,7 +622,7 @@ private:
             // restored, report the actual current fullscreen state.
             SetLastError(0);
             const LONG_PTR previous=SetWindowLongPtrW(hwnd_,GWL_STYLE,
-                fullscreenStyle_&~static_cast<LONG_PTR>(WS_MAXIMIZE|WS_MINIMIZE));
+                fullscreenStyle_&~static_cast<LONG_PTR>(WS_CAPTION|WS_MAXIMIZE|WS_MINIMIZE));
             if(!previous&&GetLastError()!=0){browserPane_.ReportFullscreen(true);return;}
             fullscreen_=false;
             browserPane_.SetFullscreen(false);
@@ -666,8 +680,16 @@ private:
     void SyncDwmColors()
     {
         const COLORREF background=titleBar_.FrameBackground(),text=titleBar_.FrameText();
-        if(dwmBackground_!=background){DwmSetWindowAttribute(hwnd_,DWMWA_CAPTION_COLOR,&background,sizeof(background));dwmBackground_=background;}
+        if(dwmBackground_!=background){DwmSetWindowAttribute(hwnd_,DWMWA_CAPTION_COLOR,&background,sizeof(background));DwmSetWindowAttribute(hwnd_,DWMWA_BORDER_COLOR,&background,sizeof(background));dwmBackground_=background;}
         if(dwmText_!=text){DwmSetWindowAttribute(hwnd_,DWMWA_TEXT_COLOR,&text,sizeof(text));dwmText_=text;}
+    }
+
+    void SyncDwmCorners()
+    {
+        // Request standard Windows 11 rounding, not custom clipping. DWM
+        // retains its own policy (e.g. snapped windows remain square).
+        const DWM_WINDOW_CORNER_PREFERENCE desired=fullscreen_||IsZoomed(hwnd_)?DWMWCP_DONOTROUND:DWMWCP_ROUND;
+        if(dwmCorners_!=desired&&SUCCEEDED(DwmSetWindowAttribute(hwnd_,DWMWA_WINDOW_CORNER_PREFERENCE,&desired,sizeof(desired))))dwmCorners_=desired;
     }
 
     int FrameX() const
@@ -686,6 +708,7 @@ private:
     void ResizeWebView()
     {
         if(!hwnd_)return;
+        SyncDwmCorners();
         const int side=FrameX(),edge=FrameY();
         titleBar_.SetFrameInsets(side,edge);
         if(!fullscreen_)titleBar_.Layout();
@@ -739,6 +762,7 @@ private:
     RECT fullscreenWindowRect_{};
     LONG_PTR fullscreenStyle_=0;
     COLORREF dwmBackground_=CLR_INVALID,dwmText_=CLR_INVALID;
+    DWM_WINDOW_CORNER_PREFERENCE dwmCorners_=DWMWCP_DEFAULT;
     desktop_title::Bar titleBar_;
     native_browser::Pane browserPane_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;
