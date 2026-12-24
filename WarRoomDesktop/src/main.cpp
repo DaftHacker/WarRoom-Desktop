@@ -808,6 +808,21 @@ private:
 
     void TickStartupReveal()
     {
+        if(directOfflineHandoff_&&directOfflineDeadline_&&GetTickCount64()>=directOfflineDeadline_)
+        {
+            directOfflineHandoff_=false;directOfflineDeadline_=0;
+            if(waitingForBackend_&&OfflineSource(CurrentChatSource()))
+            {
+                webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tfallback");
+                SetHtmlChromeActive(false);
+            }
+            else if(waitingForBackend_&&waitingPageShown_)
+            {
+                // A genuinely stalled local navigation uses the existing
+                // bounded native fallback rather than leaving the old page.
+                const auto state=waitingState_;ClearWaitingDocument();ShowWaitingPage(state);
+            }
+        }
         if(!startupPlaceholder_||!startupRevealDeadline_||GetTickCount64()<startupRevealDeadline_)return;
         if(CurrentChatSource()!=startupRevealSource_)
         {startupRevealDeadline_=0;startupRevealSource_.clear();return;}
@@ -892,6 +907,7 @@ private:
         if(command==L"ready")
         {
             SetHtmlChromeActive(true);
+            directOfflineHandoff_=false;directOfflineDeadline_=0;
             // The trusted page confirms its HTML header is laid out. This,
             // not NavigationCompleted or a probe, releases native startup.
             if(startupPlaceholder_)SetStartupPlaceholder(false);
@@ -1042,7 +1058,7 @@ private:
                     chromeRegionsForNavigation_=(local||offline)&&chromeRegionsEnabled_;
                     if(!local&&!offline&&chromeRegionsEnabled_)SetChromeRegions(false);
                     else if((local||offline)&&!chromeRegionsEnabled_)SetChromeRegions(true);
-                    SetHtmlChromeActive(false);
+                    if(!(offline&&directOfflineHandoff_&&chromeRegionsForNavigation_))SetHtmlChromeActive(false);
                     if(local)args->get_NavigationId(&webUiNavigation_);
                     return S_OK;
                 }).Get(),&registration);
@@ -1067,7 +1083,11 @@ private:
                         }
                         // A completed offline document may negotiate chrome;
                         // keep the native spinner/caption until it is ready.
-                        if(success&&chromeOfflineNavigation_&&OfflineSource(CurrentChatSource()))CompleteStartupDocument();
+                        if(success&&chromeOfflineNavigation_&&OfflineSource(CurrentChatSource()))
+                        {
+                            if(directOfflineHandoff_)directOfflineDeadline_=GetTickCount64()+2000;
+                            else CompleteStartupDocument();
+                        }
                         if(chromeDocumentLoaded_&&!chromePendingProbe_.empty())OfferHtmlChrome(chromePendingProbe_);
                         else if(offlineResourceReady_&&OfflineSource(CurrentChatSource()))
                             OfferHtmlChrome(offlineUrl_);
@@ -1126,7 +1146,7 @@ private:
             {
                 // Presence loss plus failed independent health confirm outage.
                 reconnectPolicy_.Observe(state);
-                ShowWaitingPage(startup_connection::State::Offline);
+                ShowWaitingPage(startup_connection::State::Offline,true);
             }
             else ShowNativeWaitingSpinner();
             nextProbe_=GetTickCount64()+reconnectPolicy_.DelayMs();
@@ -1139,6 +1159,7 @@ private:
 
     void ClearWaitingDocument()
     {
+        directOfflineHandoff_=false;directOfflineDeadline_=0;
         waitingPageShown_=false;
         offlineUrl_.clear();offlineHtml_.clear();offlineResponseServed_=false;
         if(chromeOfflineNavigation_)
@@ -1159,15 +1180,21 @@ private:
         SetHtmlChromeActive(false);
     }
 
-    void ShowWaitingPage(startup_connection::State state)
+    void ShowWaitingPage(startup_connection::State state,bool fromLive=false)
     {
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
         ClearWaitingDocument();
         waitingState_=state;waitingPageShown_=true;
         SyncDwmColors();
-        SetStartupPlaceholder(true);
         SetChromeRegions(true);
-        const auto page=startup_connection::Page(state,titleBar_.HasCachedTheme()?&titleBar_.Theme():nullptr);
+        // A confirmed live outage already has a visible, negotiated WebView.
+        // Navigate directly to local HTML, preserving its full-bleed geometry.
+        // Only cold start or genuine interception/renderer failure uses the loader.
+        directOfflineHandoff_=fromLive&&!startupPlaceholder_&&htmlChromeReady_&&offlineResourceReady_&&chromeRegionsEnabled_;
+        if(!directOfflineHandoff_)SetStartupPlaceholder(true);
+        else directOfflineDeadline_=GetTickCount64()+5000;
+        const auto page=startup_connection::Page(state,titleBar_.HasCachedTheme()?&titleBar_.Theme():nullptr,
+            directOfflineHandoff_,IsZoomed(hwnd_)!=FALSE);
         offlineResponseServed_=false;
         offlineUrl_=offlineResourceReady_?NewOfflineUrl():L"about:blank";
         offlineHtml_=page;
@@ -1177,7 +1204,9 @@ private:
         if(offlineUrl_.empty()||FAILED(offlineResourceReady_?webView_->Navigate(offlineUrl_.c_str()):
                                       webView_->NavigateToString(page.c_str())))
         {
-            waitingPageShown_=false;offlineUrl_.clear();offlineHtml_.clear();
+            const bool retryNative=directOfflineHandoff_;
+            ClearWaitingDocument();
+            if(retryNative)ShowWaitingPage(state);
         }
     }
 
@@ -1455,6 +1484,8 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool startupPlaceholder_=true;
+    bool directOfflineHandoff_=false;
+    ULONGLONG directOfflineDeadline_=0;
     ULONGLONG startupRevealDeadline_=0;
     std::wstring startupRevealSource_;
     SavedPlacement placement_{};

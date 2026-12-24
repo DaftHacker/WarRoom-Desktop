@@ -70,7 +70,8 @@ namespace startup_connection
 
     // Mirrored from WarRoom web/index.html connection-overlay (standalone fallback only).
     // No remote resources, host objects, navigation or arbitrary messages are needed.
-    inline std::wstring Page(State state,const desktop_title::Palette* palette=nullptr)
+    inline std::wstring Page(State state,const desktop_title::Palette* palette=nullptr,
+                             bool directChrome=false,bool maximized=false)
     {
         // Separate runtime appends avoid MSVC's per-literal size limit (C2026).
         std::wstring html=LR"wrhtml(<!doctype html>
@@ -175,11 +176,11 @@ button{font:inherit;color:inherit;cursor:pointer}
 #desktop-window-chrome[data-window-state="maximized"] .desktop-restore-glyph{display:block}
 /* The scrim spans the entire window behind the transparent title controls.
    Padding, not a different overlay origin, keeps the card centered below them. */
-)wrhtml";
-        html+= LR"wrhtml(html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-top:calc(22px + var(--desktop-chrome-height))}
+html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-top:calc(22px + var(--desktop-chrome-height))}
 .connection-overlay[data-state="loading"] .connection-card{width:auto;padding:0;border:0;background:transparent;box-shadow:none}
 .connection-overlay[data-state="loading"] .connection-spinner{width:96px;height:96px;flex:0 0 96px}
-.connection-overlay[data-state="loading"] :is(.connection-copy,.connection-state){display:none}
+)wrhtml";
+        html+= LR"wrhtml(.connection-overlay[data-state="loading"] :is(.connection-copy,.connection-state){display:none}
 </style></head><body>
 <header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
   <span class="desktop-chrome-spacer" aria-hidden="true"></span>
@@ -219,6 +220,9 @@ button{font:inherit;color:inherit;cursor:pointer}
       // and let the existing probe retry if the header has no geometry yet.
       const rect=header.getBoundingClientRect();
       if(rect.width>0&&rect.height>0)send("ready");
+    }else if(fields.length===2&&fields[1]==="fallback"){
+      header.hidden=true;
+      document.documentElement.removeAttribute("data-warroom-desktop-chrome");
     }else if(fields.length===3&&fields[1]==="state"&&(fields[2]==="normal"||fields[2]==="maximized")){
       acknowledged=true;clearInterval(probe);
       const maximized=fields[2]==="maximized",button=document.getElementById("desktop-window-maximize");
@@ -227,8 +231,7 @@ button{font:inherit;color:inherit;cursor:pointer}
     }
   });
   for(const button of header.querySelectorAll("button[data-chrome]"))
-)wrhtml";
-        html+= LR"wrhtml(    button.addEventListener("click",event=>{if(event.isTrusted&&acknowledged)send(button.dataset.chrome)});
+    button.addEventListener("click",event=>{if(event.isTrusted&&acknowledged)send(button.dataset.chrome)});
   send("probe");
 })();
 </script>
@@ -236,6 +239,12 @@ button{font:inherit;color:inherit;cursor:pointer}
         const auto replace=[&html](const wchar_t* from,const wchar_t* to){
             const auto at=html.find(from);if(at!=std::wstring::npos)html.replace(at,wcslen(from),to);
         };
+        if(directChrome)
+        {
+            replace(L"<html lang=\"en\" data-warroom-theme=\"classic\">",L"<html lang=\"en\" data-warroom-theme=\"classic\" data-warroom-desktop-chrome>");
+            replace(L"hidden data-window-state=\"normal\"",maximized?L"data-window-state=\"maximized\"":L"data-window-state=\"normal\"");
+            if(maximized)replace(L"title=\"Maximize\" aria-label=\"Maximize\"",L"title=\"Restore\" aria-label=\"Restore\"");
+        }
         if(palette&&palette->Valid()&&palette->mode!=1)
         {
             const wchar_t* names[]={L"--bg",L"--text",L"--accent",L"--line",L"--panel",L"--panel2",L"--muted"};
