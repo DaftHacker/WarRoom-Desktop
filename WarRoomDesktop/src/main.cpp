@@ -767,6 +767,7 @@ private:
     void SetStartupPlaceholder(bool active)
     {
         startupRevealDeadline_=0;startupRevealSource_.clear();
+        if(active){workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=false;workspaceRevealDeadline_=0;}
         if(startupPlaceholder_==active)return;
         startupPlaceholder_=active;
         if(active)
@@ -792,7 +793,7 @@ private:
 
     void CompleteStartupDocument()
     {
-        if(!startupPlaceholder_)return;
+        if(!startupPlaceholder_||workspaceWaiting_)return;
         const auto source=CurrentChatSource();
         if(htmlChromeReady_||!chromeRegionsEnabled_||!chromeRegionsForNavigation_||
            (OfflineSource(source)&&!offlineResourceReady_))
@@ -808,6 +809,14 @@ private:
 
     void TickStartupReveal()
     {
+        // Only a negotiated workspace hold can extend the regular chrome
+        // fallback. On timeout expose the real WebUI recovery/status instead
+        // of leaving an unresponsive native spinner indefinitely.
+        if(startupPlaceholder_&&workspaceWaiting_&&workspaceRevealDeadline_&&GetTickCount64()>=workspaceRevealDeadline_)
+        {
+            workspaceWaiting_=false;workspaceRevealDeadline_=0;
+            SetStartupPlaceholder(false);
+        }
         if(directOfflineHandoff_&&directOfflineDeadline_&&GetTickCount64()>=directOfflineDeadline_)
         {
             directOfflineHandoff_=false;directOfflineDeadline_=0;
@@ -872,6 +881,11 @@ private:
     {
         if(!ChromeDocumentAvailable(source))return;
         chromeOfferSource_=source;
+        if(startupPlaceholder_&&!waitingForBackend_&&native_browser::Origin(source)==native_browser::Origin(startUrl_))
+        {
+            workspaceHandoffOffered_=true;
+            webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tworkspace_handoff");
+        }
         webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tavailable");
     }
 
@@ -904,13 +918,33 @@ private:
             return true;
         }
         if(!ChromeDocumentAvailable(source)||chromeOfferSource_!=source)return true;
+        if((command==L"workspace_pending"||command==L"workspace_ready")&&workspaceHandoffOffered_&&
+           !waitingForBackend_&&native_browser::Origin(source)==native_browser::Origin(startUrl_))
+        {
+            if(command==L"workspace_pending"&&!workspaceReady_)
+            {
+                workspaceWaiting_=true;
+                startupRevealDeadline_=0;startupRevealSource_.clear();
+                if(!workspaceRevealDeadline_)workspaceRevealDeadline_=GetTickCount64()+90000;
+            }
+            else if(command==L"workspace_ready")
+            {
+                workspaceReady_=true;workspaceWaiting_=false;workspaceRevealDeadline_=0;
+                if(startupPlaceholder_)
+                {
+                    if(htmlChromeReady_)SetStartupPlaceholder(false);
+                    else {startupRevealSource_=source;startupRevealDeadline_=GetTickCount64()+2000;}
+                }
+            }
+            return true;
+        }
         if(command==L"ready")
         {
             SetHtmlChromeActive(true);
             directOfflineHandoff_=false;directOfflineDeadline_=0;
             // The trusted page confirms its HTML header is laid out. This,
             // not NavigationCompleted or a probe, releases native startup.
-            if(startupPlaceholder_)SetStartupPlaceholder(false);
+            if(startupPlaceholder_&&!workspaceWaiting_)SetStartupPlaceholder(false);
             ReportChromeState(true);
             if(!waitingForBackend_&&native_browser::Origin(source)==native_browser::Origin(startUrl_))
                 webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tdisconnect_available");
@@ -1050,6 +1084,7 @@ private:
                     CancelLiveDisconnect();
                     args->get_NavigationId(&chromeNavigation_);
                     startupRevealDeadline_=0;startupRevealSource_.clear();
+                    workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=false;workspaceRevealDeadline_=0;
                     chromeOfflineNavigation_=offline;
                     chromePendingProbe_.clear();chromeOfferSource_.clear();chromeDocumentLoaded_=false;
                     // Settings changes take effect at navigation. If an
@@ -1484,6 +1519,8 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool startupPlaceholder_=true;
+    bool workspaceHandoffOffered_=false,workspaceWaiting_=false,workspaceReady_=false;
+    ULONGLONG workspaceRevealDeadline_=0;
     bool directOfflineHandoff_=false;
     ULONGLONG directOfflineDeadline_=0;
     ULONGLONG startupRevealDeadline_=0;
