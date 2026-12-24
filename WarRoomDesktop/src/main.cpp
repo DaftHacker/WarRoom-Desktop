@@ -239,6 +239,7 @@ public:
             return 1;
         }
 
+        titleBar_.LoadTheme();
         // The client owns all caption chrome; retaining WS_CAPTION lets DWM
         // redraw stock buttons even after our nonclient calculations.
         hwnd_ = CreateWindowExW(
@@ -726,7 +727,7 @@ private:
         // The fixed sweep keeps total brightness steady during rotation.
         constexpr float sweep=.84f*tau;
         const COLORREF tail=desktop_title::Mix(bg,accent,35);
-        const COLORREF lead=RGB(165,139,255);
+        const COLORREF lead=titleBar_.HasCachedTheme()?desktop_title::Mix(accent,titleBar_.FrameText(),24):RGB(165,139,255);
         const float br=GetRValue(bg),bgc=GetGValue(bg),bb=GetBValue(bg);
         const float tr=GetRValue(tail),tg=GetGValue(tail),tb=GetBValue(tail);
         const float ar=GetRValue(accent),ag=GetGValue(accent),ab=GetBValue(accent);
@@ -1092,10 +1093,10 @@ private:
         if(!webView_||!waitingForBackend_||(waitingPageShown_&&waitingState_==state))return;
         ClearWaitingDocument();
         waitingState_=state;waitingPageShown_=true;
-        titleBar_.DefaultTheme();SyncDwmColors();
+        SyncDwmColors();
         SetStartupPlaceholder(true);
         SetChromeRegions(true);
-        const auto page=startup_connection::Page(state);
+        const auto page=startup_connection::Page(state,titleBar_.HasCachedTheme()?&titleBar_.Theme():nullptr);
         offlineResponseServed_=false;
         offlineUrl_=offlineResourceReady_?NewOfflineUrl():L"about:blank";
         offlineHtml_=page;
@@ -1263,7 +1264,7 @@ private:
         {
             ComPtr<ICoreWebView2Controller2> colorController;
             if(SUCCEEDED(webViewController_.As(&colorController))&&colorController)
-                colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,3,6,16});
+                {const auto bg=titleBar_.FrameBackground();colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,GetRValue(bg),GetGValue(bg),GetBValue(bg)});}
             EventRegistrationToken accelerator{};
             webViewController_->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
                 [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT

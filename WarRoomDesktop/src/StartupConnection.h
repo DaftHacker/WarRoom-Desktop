@@ -5,6 +5,7 @@
 #include <regex>
 #include "NativeBrowserPane.h"
 #include "StartupReconnectPolicy.h"
+#include "NativeTitleBar.h"
 
 #pragma comment(lib, "winhttp.lib")
 
@@ -69,7 +70,7 @@ namespace startup_connection
 
     // Mirrored from WarRoom web/index.html connection-overlay (standalone fallback only).
     // No remote resources, host objects, navigation or arbitrary messages are needed.
-    inline std::wstring Page(State state)
+    inline std::wstring Page(State state,const desktop_title::Palette* palette=nullptr)
     {
         // Separate runtime appends avoid MSVC's per-literal size limit (C2026).
         std::wstring html=LR"wrhtml(<!doctype html>
@@ -235,6 +236,24 @@ button{font:inherit;color:inherit;cursor:pointer}
         const auto replace=[&html](const wchar_t* from,const wchar_t* to){
             const auto at=html.find(from);if(at!=std::wstring::npos)html.replace(at,wcslen(from),to);
         };
+        if(palette&&palette->Valid())
+        {
+            const wchar_t* names[]={L"--bg",L"--text",L"--accent",L"--line"};
+            std::wstring style=L"<style>:root{";
+            for(size_t i=0;i<palette->colors.size();++i)
+                style+=std::wstring(names[i])+L":"+desktop_title::HexColor(palette->colors[i])+L";";
+            style+=L"--panel:color-mix(in srgb,var(--bg) 95%,var(--text));"
+                L"--panel2:color-mix(in srgb,var(--bg) 91%,var(--text));"
+                L"--muted:color-mix(in srgb,var(--bg) 35%,var(--text));"
+                L"--accent2:color-mix(in srgb,var(--accent) 76%,var(--text));"
+                L"}body{background:var(--bg);color:var(--text)}"
+                L".connection-overlay{background:transparent}"
+                L".connection-card{background:linear-gradient(145deg,var(--panel2),var(--panel));box-shadow:0 24px 80px #0008}"
+                L".connection-copy strong{color:var(--text)}.connection-copy span{color:var(--muted)}"
+                L".connection-overlay:not([data-state=disconnected]) .connection-state{color:var(--accent);border-color:var(--line)}"
+                L".connection-overlay:not([data-state=disconnected]) .connection-spinner{border-top-color:var(--accent)}</style>";
+            replace(L"</head>",(style+L"</head>").c_str());
+        }
         const bool starting=state==State::Starting;
         const bool pageUnavailable=state==State::PageUnavailable;
         replace(L"WR_STATE",starting?L"loading":L"disconnected");

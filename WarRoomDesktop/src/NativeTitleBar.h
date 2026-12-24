@@ -43,6 +43,36 @@ namespace desktop_title
         if(brush){FillRect(dc,&rect,brush);DeleteObject(brush);}
     }
 
+    struct Palette
+    {
+        DWORD version=1;
+        std::array<COLORREF,4> colors{RGB(3,6,16),RGB(220,233,255),RGB(93,238,227),RGB(26,44,69)};
+        bool Valid()const
+        {
+            return version==1&&std::all_of(colors.begin(),colors.end(),[](COLORREF c){return c<=0x00ffffffu;});
+        }
+        bool Load()
+        {
+            Palette value;DWORD size=sizeof(value);
+            if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\WarRoomDesktop",L"ThemePalette",RRF_RT_REG_BINARY,
+                nullptr,&value,&size)!=ERROR_SUCCESS||size!=sizeof(value)||!value.Valid())return false;
+            *this=value;return true;
+        }
+        void Save()const
+        {
+            if(Valid())RegSetKeyValueW(HKEY_CURRENT_USER,L"Software\\WarRoomDesktop",L"ThemePalette",
+                REG_BINARY,this,sizeof(*this));
+        }
+    };
+    inline std::wstring HexColor(COLORREF color)
+    {
+        constexpr wchar_t digits[]=L"0123456789abcdef";
+        std::wstring result=L"#000000";
+        const BYTE channels[]={GetRValue(color),GetGValue(color),GetBValue(color)};
+        for(int i=0;i<3;++i){result[1+i*2]=digits[channels[i]>>4];result[2+i*2]=digits[channels[i]&15];}
+        return result;
+    }
+
     class Bar
     {
     public:
@@ -107,20 +137,20 @@ namespace desktop_title
 
         bool ApplyTheme(const std::vector<std::wstring>& fields)
         {
-            COLORREF bg,fg,accent,line;
-            if((fields.size()!=5&&fields.size()!=6)||fields[0]!=L"WR_NATIVE_BROWSER/1"||fields[1]!=L"theme"||
-               !ParseColor(fields[2],bg)||!ParseColor(fields[3],fg)||!ParseColor(fields[4],accent))return false;
-            line=Mix(bg,fg,14);
-            if(fields.size()==6&&!ParseColor(fields[5],line))return false;
-            if(bg!=background_||fg!=text_||accent!=accent_||line!=line_)
-            {background_=bg;text_=fg;accent_=accent;line_=line;Redraw();}
+            if(fields.size()<5||fields[0]!=L"WR_NATIVE_BROWSER/1")return false;
+            if(fields[1]!=L"theme"||(fields.size()!=5&&fields.size()!=6))return false;
+            Palette next=palette_;
+            for(size_t i=2;i<fields.size();++i)if(!ParseColor(fields[i],next.colors[i-2]))return false;
+            if(fields.size()==5)next.colors[3]=Mix(next.colors[0],next.colors[1],14);
+            if(!cachedPalette_||next.colors!=palette_.colors)
+            {
+                palette_=next;cachedPalette_=true;palette_.Save();Redraw();
+            }
             return true;
         }
-        void DefaultTheme()
-        {
-            background_=RGB(3,6,16);text_=RGB(220,233,255);accent_=RGB(93,238,227);line_=RGB(26,44,69);Redraw();
-        }
-
+        void LoadTheme(){cachedPalette_=palette_.Load();}
+        const Palette& Theme()const{return palette_;}
+        bool HasCachedTheme()const{return cachedPalette_;}
         void Redraw()const
         {
             if(!owner_)return;
@@ -246,9 +276,9 @@ namespace desktop_title
             return SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0)
                     &&(contrast.dwFlags&HCF_HIGHCONTRASTON);
         }
-        COLORREF Background()const{return HighContrast()?GetSysColor(COLOR_WINDOW):background_;}
-        COLORREF Foreground()const{return HighContrast()?GetSysColor(COLOR_WINDOWTEXT):text_;}
-        COLORREF Accent()const{return HighContrast()?GetSysColor(COLOR_HIGHLIGHT):accent_;}
+        COLORREF Background()const{return HighContrast()?GetSysColor(COLOR_WINDOW):palette_.colors[0];}
+        COLORREF Foreground()const{return HighContrast()?GetSysColor(COLOR_WINDOWTEXT):palette_.colors[1];}
+        COLORREF Accent()const{return HighContrast()?GetSysColor(COLOR_HIGHLIGHT):palette_.colors[2];}
 
         static LRESULT CALLBACK ButtonProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data)
         {
@@ -273,6 +303,6 @@ namespace desktop_title
         int sideInset_=0,topInset_=0;
         HWND owner_=nullptr,hover_=nullptr;
         HWND buttons_[3]{};
-        COLORREF background_=RGB(3,6,16),text_=RGB(220,233,255),accent_=RGB(93,238,227),line_=RGB(26,44,69);
+        Palette palette_{};bool cachedPalette_=false;
     };
 }
