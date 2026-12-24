@@ -117,6 +117,12 @@ namespace desktop_title
             if(visible)Layout();
         }
 
+        void Raise()const
+        {
+            for(HWND button:buttons_)if(button&&IsWindowVisible(button))
+                SetWindowPos(button,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        }
+
         void Layout()
         {
             if(!owner_)return;
@@ -307,6 +313,7 @@ namespace desktop_title
         static LRESULT CALLBACK ButtonProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data)
         {
             auto* bar=reinterpret_cast<Bar*>(data);
+            if(msg==WM_ERASEBKGND)return 1; // owner-drawn button paints its entire opaque bitmap
             if(msg==WM_MOUSEMOVE&&bar->hover_!=hwnd)
             {
                 if(bar->hover_)InvalidateRect(bar->hover_,nullptr,FALSE);

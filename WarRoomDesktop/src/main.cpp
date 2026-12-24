@@ -465,7 +465,7 @@ private:
         case WM_TIMER:
             if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();TickLiveDisconnect();
                 if(placementDirty_&&GetTickCount64()>=placementSaveAt_)SavePlacement();return 0;}
-            if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(hwnd_,&area,FALSE);}return 0;}
+            if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(presentationCover_?presentationCover_:hwnd_,&area,FALSE);}return 0;}
             break;
 
         case WM_MOVE:
@@ -518,6 +518,7 @@ private:
 
         case WM_DESTROY:
             KillTimer(hwnd_,1);KillTimer(hwnd_,2);
+            RemovePresentationCover();
             browserPane_.Shutdown();
             resizeZones_.Shutdown();
             if (webViewController_)
@@ -764,11 +765,80 @@ private:
             spinnerFrame_.data(),&bitmap,DIB_RGB_COLORS);
     }
 
+    static LRESULT CALLBACK PresentationCoverProc(HWND window,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data)
+    {
+        auto* app=reinterpret_cast<WarRoomDesktopApp*>(data);
+        if(msg==WM_ERASEBKGND)return 1;
+        if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+        if(msg==WM_PAINT)
+        {
+            PAINTSTRUCT paint{};HDC dc=BeginPaint(window,&paint);
+            RECT client{};GetClientRect(window,&client);app->PaintStartupPlaceholder(dc,client);
+            EndPaint(window,&paint);return 0;
+        }
+        if(msg==WM_NCDESTROY)RemoveWindowSubclass(window,PresentationCoverProc,id);
+        return DefSubclassProc(window,msg,w,l);
+    }
+
+    void RaisePresentationCover()
+    {
+        if(!presentationCover_)return;
+        RECT client{};GetClientRect(hwnd_,&client);
+        SetWindowPos(presentationCover_,HWND_TOP,0,0,client.right,client.bottom,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        titleBar_.Raise();
+        EnsureResizeZonesAbove();
+    }
+
+    void RemovePresentationCover()
+    {
+        if(presentationCover_){DestroyWindow(presentationCover_);presentationCover_=nullptr;}
+        presentationDeadline_=0;presentationSource_.clear();
+    }
+
+    bool BeginPresentation()
+    {
+        if(!presentationSupported_||!workspaceReady_||!htmlChromeReady_||waitingForBackend_||!webViewController_)return false;
+        if(presentationCover_)return true;
+        presentationCover_=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",nullptr,
+            WS_CHILD|WS_CLIPSIBLINGS|WS_CLIPCHILDREN,0,0,0,0,hwnd_,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!presentationCover_)return false;
+        if(!SetWindowSubclass(presentationCover_,PresentationCoverProc,1,reinterpret_cast<DWORD_PTR>(this)))
+        {RemovePresentationCover();return false;}
+        ResizeWebView();
+        RaisePresentationCover();
+        UpdateWindow(presentationCover_);
+        if(FAILED(webViewController_->put_IsVisible(TRUE))){RemovePresentationCover();return false;}
+        RaisePresentationCover();
+        presentationSource_=CurrentChatSource();presentationDeadline_=GetTickCount64()+1500;
+        webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tpresent_wait");
+        return true;
+    }
+
+    void FinishPresentation()
+    {
+        if(!presentationCover_)return;
+        startupPlaceholder_=false;
+        RemovePresentationCover();
+        if(!fullscreen_)titleBar_.SetVisible(false);
+        KillTimer(hwnd_,2);
+        ResizeWebView();InvalidateRect(hwnd_,nullptr,FALSE);
+    }
+
     void SetStartupPlaceholder(bool active)
     {
         startupRevealDeadline_=0;startupRevealSource_.clear();
-        if(active){workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=false;workspaceRevealDeadline_=0;}
+        if(active)
+        {
+            if(presentationCover_)
+            {
+                if(webViewController_)webViewController_->put_IsVisible(FALSE);
+                RemovePresentationCover();
+                InvalidateRect(hwnd_,nullptr,FALSE);
+            }
+            workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=presentationSupported_=false;workspaceRevealDeadline_=0;
+        }
         if(startupPlaceholder_==active)return;
+        if(!active&&BeginPresentation())return;
         startupPlaceholder_=active;
         if(active)
         {
@@ -809,6 +879,7 @@ private:
 
     void TickStartupReveal()
     {
+        if(presentationCover_&&presentationDeadline_&&GetTickCount64()>=presentationDeadline_)FinishPresentation();
         // Only a negotiated workspace hold can extend the regular chrome
         // fallback. On timeout expose the real WebUI recovery/status instead
         // of leaving an unresponsive native spinner indefinitely.
@@ -918,6 +989,10 @@ private:
             return true;
         }
         if(!ChromeDocumentAvailable(source)||chromeOfferSource_!=source)return true;
+        if(command==L"presentation_supported"&&workspaceHandoffOffered_&&!waitingForBackend_)
+        {presentationSupported_=true;return true;}
+        if(command==L"presented"&&presentationCover_&&source==presentationSource_&&!waitingForBackend_)
+        {FinishPresentation();return true;}
         if((command==L"workspace_pending"||command==L"workspace_ready")&&workspaceHandoffOffered_&&
            !waitingForBackend_&&native_browser::Origin(source)==native_browser::Origin(startUrl_))
         {
@@ -1082,6 +1157,7 @@ private:
                         args->put_Cancel(TRUE);return S_OK;
                     }
                     CancelLiveDisconnect();
+                    if(presentationCover_)SetStartupPlaceholder(true);
                     UINT64 navigation=0;args->get_NavigationId(&navigation);
                     if(local&&!waitingForBackend_&&!startupPlaceholder_)
                     {
@@ -1100,7 +1176,7 @@ private:
                     }
                     chromeNavigation_=navigation;
                     startupRevealDeadline_=0;startupRevealSource_.clear();
-                    workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=false;workspaceRevealDeadline_=0;
+                    workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=presentationSupported_=false;workspaceRevealDeadline_=0;
                     chromeOfflineNavigation_=offline;
                     chromePendingProbe_.clear();chromeOfferSource_.clear();chromeDocumentLoaded_=false;
                     // Settings changes take effect at navigation. If an
@@ -1373,6 +1449,7 @@ private:
 
     void SetBrowserFullscreen(bool active)
     {
+        if(active&&presentationCover_)FinishPresentation();
         if(active==fullscreen_){browserPane_.ReportFullscreen(fullscreen_);return;}
         if(active)
         {
@@ -1544,6 +1621,7 @@ private:
             browserPane_.SetContentBounds(bounds);
         }
         browserPane_.Resize();
+        if(presentationCover_)RaisePresentationCover();
         EnsureResizeZonesAbove();
     }
 
@@ -1569,6 +1647,10 @@ private:
     bool startMaximized_ = true;
     bool startupErrorShown_ = false;
     bool startupPlaceholder_=true;
+    HWND presentationCover_=nullptr;
+    bool presentationSupported_=false;
+    ULONGLONG presentationDeadline_=0;
+    std::wstring presentationSource_;
     bool workspaceHandoffOffered_=false,workspaceWaiting_=false,workspaceReady_=false;
     ULONGLONG workspaceRevealDeadline_=0;
     bool directOfflineHandoff_=false;
