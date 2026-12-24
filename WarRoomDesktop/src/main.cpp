@@ -1082,7 +1082,23 @@ private:
                         args->put_Cancel(TRUE);return S_OK;
                     }
                     CancelLiveDisconnect();
-                    args->get_NavigationId(&chromeNavigation_);
+                    UINT64 navigation=0;args->get_NavigationId(&navigation);
+                    if(local&&!waitingForBackend_&&!startupPlaceholder_)
+                    {
+                        // NavigationStarting fires before outgoing HTML is
+                        // replaced. Hide it FIRST, then reset native chrome;
+                        // otherwise both titlebars briefly occupy the window.
+                        refreshNavigation_=navigation;refreshSource_=CurrentChatSource();
+                        refreshHadChrome_=htmlChromeReady_;refreshCommitted_=false;
+                        SetStartupPlaceholder(true);
+                    }
+                    else if(refreshNavigation_&&refreshNavigation_!=navigation)
+                    {
+                        // A newer navigation owns the hidden surface. Only
+                        // restore the old document if it never committed.
+                        refreshNavigation_=navigation;
+                    }
+                    chromeNavigation_=navigation;
                     startupRevealDeadline_=0;startupRevealSource_.clear();
                     workspaceHandoffOffered_=workspaceWaiting_=workspaceReady_=false;workspaceRevealDeadline_=0;
                     chromeOfflineNavigation_=offline;
@@ -1094,7 +1110,16 @@ private:
                     if(!local&&!offline&&chromeRegionsEnabled_)SetChromeRegions(false);
                     else if((local||offline)&&!chromeRegionsEnabled_)SetChromeRegions(true);
                     if(!(offline&&directOfflineHandoff_&&chromeRegionsForNavigation_))SetHtmlChromeActive(false);
-                    if(local)args->get_NavigationId(&webUiNavigation_);
+                    if(local)webUiNavigation_=navigation;
+                    else if(webUiNavigation_==navigation)webUiNavigation_=0;
+                    return S_OK;
+                }).Get(),&registration);
+        webView_->add_ContentLoading(
+            Callback<ICoreWebView2ContentLoadingEventHandler>(
+                [this](ICoreWebView2*,ICoreWebView2ContentLoadingEventArgs* args)->HRESULT
+                {
+                    UINT64 id=0;args->get_NavigationId(&id);
+                    if(refreshNavigation_&&id==refreshNavigation_)refreshCommitted_=true;
                     return S_OK;
                 }).Get(),&registration);
         webView_->add_NavigationCompleted(
@@ -1103,6 +1128,29 @@ private:
                 {
                     UINT64 id=0;args->get_NavigationId(&id);
                     BOOL success=FALSE;args->get_IsSuccess(&success);
+                    COREWEBVIEW2_WEB_ERROR_STATUS navigationError{};
+                    if(!success)args->get_WebErrorStatus(&navigationError);
+                    if(refreshNavigation_&&id==refreshNavigation_)
+                    {
+                        const bool canceled=!success&&navigationError==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED;
+                        const bool restoreOld=canceled&&!refreshCommitted_&&CurrentChatSource()==refreshSource_;
+                        const bool hadChrome=refreshHadChrome_;
+                        refreshNavigation_=0;refreshSource_.clear();refreshCommitted_=false;refreshHadChrome_=false;
+                        if(canceled&&id==chromeNavigation_)
+                        {
+                            chromeNavigation_=0;webUiNavigation_=0;
+                            if(restoreOld)
+                            {
+                                SetChromeRegions(hadChrome);
+                                chromeRegionsForNavigation_=hadChrome;chromeDocumentLoaded_=hadChrome;
+                                chromeOfferSource_=hadChrome?CurrentChatSource():std::wstring{};
+                                SetHtmlChromeActive(hadChrome);
+                            }
+                            SetStartupPlaceholder(false);
+                            if(restoreOld&&hadChrome)ReportChromeState(true);
+                            return S_OK;
+                        }
+                    }
                     if(chromeNavigation_&&id==chromeNavigation_)
                     {
                         chromeNavigation_=0;chromeDocumentLoaded_=success&&chromeRegionsForNavigation_;
@@ -1127,6 +1175,8 @@ private:
                         else if(offlineResourceReady_&&OfflineSource(CurrentChatSource()))
                             OfferHtmlChrome(offlineUrl_);
                         chromePendingProbe_.clear();
+                        if(!chromeOfflineNavigation_&&!webUiNavigation_&&startupPlaceholder_)
+                            SetStartupPlaceholder(false); // nonlocal redirect/error: native fallback
                     }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
                     webUiNavigation_=0;
@@ -1539,6 +1589,9 @@ private:
     bool chromeRegionsEnabled_=false,chromeRegionsForNavigation_=false,chromeDocumentLoaded_=false,htmlChromeReady_=false;
     int lastChromeMaximized_=-1;
     UINT64 chromeNavigation_=0;
+    UINT64 refreshNavigation_=0;
+    std::wstring refreshSource_;
+    bool refreshHadChrome_=false,refreshCommitted_=false;
     std::wstring chromePendingProbe_,chromeOfferSource_;
     startup_connection::State waitingState_=startup_connection::State::Offline;
     startup_connection::ReconnectPolicy reconnectPolicy_;
