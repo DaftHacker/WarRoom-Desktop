@@ -77,9 +77,12 @@ No manual retry button is necessary. The offline document has no external
 resources and cannot use the privileged native browser bridge. It cannot
 launch or install the backend.
 
-Once the WebUI is loaded, its own presence-event reconnect and workspace
-recovery remain authoritative. The desktop does not refresh a live chat during
-a temporary outage. If initial navigation or a top-level local reload fails,
+Once the WebUI is loaded, its presence-event grace period remains authoritative.
+New Desktop hosts negotiate a fixed disconnect handoff and independently probe
+local health before returning to the native startup/offline page. Short transport
+loss and healthy HTTP with SSE-only problems stay in the WebUI; stale requests
+are canceled on reconnect/navigation. Existing web and older Desktop retain the
+original reconnect overlay. If initial navigation or a top-level local reload fails,
 the native spinner resumes health checks. Repeated page-load failures while
 health is ready show a distinct page-load error card and retry after 6 seconds,
 then at most every 12 seconds. Genuine offline health responses still use the

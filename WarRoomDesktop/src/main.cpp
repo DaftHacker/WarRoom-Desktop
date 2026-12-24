@@ -463,7 +463,7 @@ private:
             break;
 
         case WM_TIMER:
-            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();
+            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();TickLiveDisconnect();
                 if(placementDirty_&&GetTickCount64()>=placementSaveAt_)SavePlacement();return 0;}
             if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(hwnd_,&area,FALSE);}return 0;}
             break;
@@ -866,7 +866,21 @@ private:
         // native chrome. The site controllers never receive this handler.
         const auto fields=native_browser::Split(message,L'\t');
         if(fields.empty()||fields[0]!=L"WR_DESKTOP_CHROME/1")return false;
-        if(fields.size()!=2||message.size()>64||CurrentChatSource()!=source)return true;
+        if(message.size()>64||CurrentChatSource()!=source)return true;
+        if(fields.size()==3&&(fields[1]==L"disconnect"||fields[1]==L"cancel_disconnect"))
+        {
+            if(!waitingForBackend_&&htmlChromeReady_&&chromeOfferSource_==source&&
+               ChromeDocumentAvailable(source)&&native_browser::Origin(source)==native_browser::Origin(startUrl_)&&
+               !fields[2].empty()&&fields[2].size()<=12&&std::all_of(fields[2].begin(),fields[2].end(),
+                   [](wchar_t c){return c>=L'0'&&c<=L'9';}))
+            {
+                if(fields[1]==L"cancel_disconnect")
+                {if(disconnectId_==fields[2])CancelLiveDisconnect();}
+                else RequestLiveDisconnect(source,fields[2]);
+            }
+            return true;
+        }
+        if(fields.size()!=2)return true;
         const auto& command=fields[1];
         if(command==L"probe")
         {
@@ -881,7 +895,10 @@ private:
             // The trusted page confirms its HTML header is laid out. This,
             // not NavigationCompleted or a probe, releases native startup.
             if(startupPlaceholder_)SetStartupPlaceholder(false);
-            ReportChromeState(true);return true;
+            ReportChromeState(true);
+            if(!waitingForBackend_&&native_browser::Origin(source)==native_browser::Origin(startUrl_))
+                webView_->PostWebMessageAsString(L"WR_DESKTOP_CHROME/1\tdisconnect_available");
+            return true;
         }
         if(!htmlChromeReady_||fullscreen_)return true;
         // Queue native actions after this WebView2 callback. Unknown strings
@@ -1014,6 +1031,7 @@ private:
                         // The host clears waiting state before opening the backend.
                         args->put_Cancel(TRUE);return S_OK;
                     }
+                    CancelLiveDisconnect();
                     args->get_NavigationId(&chromeNavigation_);
                     startupRevealDeadline_=0;startupRevealSource_.clear();
                     chromeOfflineNavigation_=offline;
@@ -1064,6 +1082,59 @@ private:
                     HandleLocalNavigationFailure();
                     return S_OK;
                 }).Get(),&registration);
+    }
+
+    void CancelLiveDisconnect()
+    {
+        disconnectId_.clear();disconnectSource_.clear();disconnectRecheckAt_=0;disconnectChecks_=0;
+    }
+
+    void ReportDisconnect(const wchar_t* result,const std::wstring& id)
+    {
+        if(webView_)webView_->PostWebMessageAsString((std::wstring(L"WR_DESKTOP_CHROME/1\t")+result+L"\t"+id).c_str());
+    }
+
+    void RequestLiveDisconnect(const std::wstring& source,const std::wstring& id)
+    {
+        if(!disconnectId_.empty()||disconnectProbe_.valid())
+        {ReportDisconnect(L"disconnect_rejected",id);return;}
+        disconnectSource_=source;disconnectId_=id;disconnectChecks_=0;disconnectRecheckAt_=GetTickCount64();
+    }
+
+    void TickLiveDisconnect()
+    {
+        if(!disconnectId_.empty()&&(waitingForBackend_||CurrentChatSource()!=disconnectSource_||
+           !htmlChromeReady_))CancelLiveDisconnect();
+        if(disconnectProbe_.valid())
+        {
+            if(disconnectProbe_.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
+            auto state=startup_connection::State::Offline;
+            try{state=disconnectProbe_.get();}catch(...){}
+            if(disconnectId_.empty())return;
+            if(state==startup_connection::State::Ready&&++disconnectChecks_<2)
+            {disconnectRecheckAt_=GetTickCount64()+1500;return;}
+            const auto id=disconnectId_;CancelLiveDisconnect();
+            if(state==startup_connection::State::Ready)
+            {ReportDisconnect(L"disconnect_rejected",id);return;}
+            // Presence already failed its grace period and the independent
+            // health check confirms a stopped or restarting backend.
+            ReportDisconnect(L"disconnect_accepted",id);
+            if(fullscreen_)SetBrowserFullscreen(false);
+            waitingForBackend_=true;webUiNavigation_=0;
+            reconnectPolicy_.Observe(state);
+            if(state==startup_connection::State::Offline)
+            {
+                // Presence loss plus failed independent health confirm outage.
+                reconnectPolicy_.Observe(state);
+                ShowWaitingPage(startup_connection::State::Offline);
+            }
+            else ShowNativeWaitingSpinner();
+            nextProbe_=GetTickCount64()+reconnectPolicy_.DelayMs();
+            return;
+        }
+        if(disconnectId_.empty()||GetTickCount64()<disconnectRecheckAt_)return;
+        try{disconnectProbe_=std::async(std::launch::async,[url=startUrl_]{return startup_connection::Probe(url);});}
+        catch(...){const auto id=disconnectId_;CancelLiveDisconnect();ReportDisconnect(L"disconnect_rejected",id);}
     }
 
     void ClearWaitingDocument()
@@ -1404,6 +1475,10 @@ private:
     startup_connection::State waitingState_=startup_connection::State::Offline;
     startup_connection::ReconnectPolicy reconnectPolicy_;
     std::future<startup_connection::State> probe_;
+    std::future<startup_connection::State> disconnectProbe_;
+    std::wstring disconnectId_,disconnectSource_;
+    ULONGLONG disconnectRecheckAt_=0;
+    unsigned disconnectChecks_=0;
     ULONGLONG nextProbe_=0;
     UINT64 webUiNavigation_=0;
     std::wstring executableDirectory_;
