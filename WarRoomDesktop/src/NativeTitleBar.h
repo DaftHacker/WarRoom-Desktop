@@ -45,18 +45,31 @@ namespace desktop_title
 
     struct Palette
     {
-        DWORD version=1;
-        std::array<COLORREF,4> colors{RGB(3,6,16),RGB(220,233,255),RGB(93,238,227),RGB(26,44,69)};
+        DWORD version=2;
+        std::array<COLORREF,7> colors{RGB(3,6,16),RGB(220,233,255),RGB(93,238,227),RGB(26,44,69),
+            RGB(8,14,27),RGB(12,21,38),RGB(130,152,185)};
+        DWORD mode=1; // 0: legacy derived, 1: Classic, 2: themed
         bool Valid()const
         {
-            return version==1&&std::all_of(colors.begin(),colors.end(),[](COLORREF c){return c<=0x00ffffffu;});
+            return version==2&&mode<=2&&std::all_of(colors.begin(),colors.end(),[](COLORREF c){return c<=0x00ffffffu;});
+        }
+        void Derive()
+        {
+            mode=0;colors[4]=Mix(colors[0],colors[1],5);colors[5]=Mix(colors[0],colors[1],9);
+            colors[6]=Mix(colors[0],colors[1],65);
         }
         bool Load()
         {
             Palette value;DWORD size=sizeof(value);
+            const auto result=RegGetValueW(HKEY_CURRENT_USER,L"Software\\WarRoomDesktop",L"ThemePalette",RRF_RT_REG_BINARY,
+                nullptr,&value,&size);
+            if(result==ERROR_SUCCESS&&size==sizeof(value)&&value.Valid()){*this=value;return true;}
+            struct Legacy{DWORD version;std::array<COLORREF,4> colors;};
+            Legacy old{};size=sizeof(old);
             if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\WarRoomDesktop",L"ThemePalette",RRF_RT_REG_BINARY,
-                nullptr,&value,&size)!=ERROR_SUCCESS||size!=sizeof(value)||!value.Valid())return false;
-            *this=value;return true;
+                nullptr,&old,&size)!=ERROR_SUCCESS||size!=sizeof(old)||old.version!=1||
+                !std::all_of(old.colors.begin(),old.colors.end(),[](COLORREF c){return c<=0x00ffffffu;}))return false;
+            std::copy(old.colors.begin(),old.colors.end(),colors.begin());Derive();Save();return true;
         }
         void Save()const
         {
@@ -138,11 +151,22 @@ namespace desktop_title
         bool ApplyTheme(const std::vector<std::wstring>& fields)
         {
             if(fields.size()<5||fields[0]!=L"WR_NATIVE_BROWSER/1")return false;
-            if(fields[1]!=L"theme"||(fields.size()!=5&&fields.size()!=6))return false;
+            const bool connection=fields[1]==L"theme_connection";
+            if(connection?fields.size()!=10:(fields[1]!=L"theme"||(fields.size()!=5&&fields.size()!=6)))return false;
             Palette next=palette_;
-            for(size_t i=2;i<fields.size();++i)if(!ParseColor(fields[i],next.colors[i-2]))return false;
-            if(fields.size()==5)next.colors[3]=Mix(next.colors[0],next.colors[1],14);
-            if(!cachedPalette_||next.colors!=palette_.colors)
+            const size_t end=connection?9:fields.size();
+            for(size_t i=2;i<end;++i)if(!ParseColor(fields[i],next.colors[i-2]))return false;
+            if(connection)
+            {
+                if(fields[9]!=L"classic"&&fields[9]!=L"themed")return false;
+                next.mode=fields[9]==L"classic"?1:2;
+            }
+            else
+            {
+                if(fields.size()==5)next.colors[3]=Mix(next.colors[0],next.colors[1],14);
+                if(!std::equal(next.colors.begin(),next.colors.begin()+4,palette_.colors.begin()))next.Derive();
+            }
+            if(!cachedPalette_||next.colors!=palette_.colors||next.mode!=palette_.mode)
             {
                 palette_=next;cachedPalette_=true;palette_.Save();Redraw();
             }

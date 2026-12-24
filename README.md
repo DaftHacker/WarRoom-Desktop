@@ -137,11 +137,14 @@ navigation, allowing the actual 40 CSS-pixel WebUI header to use
 `app-region: drag` and the controls to use `app-region: no-drag`.
 The initial disconnected screen mirrors the current Classic WebUI background,
 connection overlay and spinner, with the same transparent HTML header and
-caption glyphs. The last valid four-color palette (background, text, accent and line) from
+caption glyphs. The last valid appearance palette (background, text, accent, line, panel,
+panel2, muted, and Classic/themed mode) from
 the trusted primary WebUI is saved per Windows user in `ThemePalette` under
 `HKCU\\Software\\WarRoomDesktop`, only when changed. It restores before the
 native window is created; the startup spinner, caption, DWM outline and
-locally derived disconnected card colors follow it. First run or invalid
+disconnected card colors follow it, including exact WebUI panel gradient.
+Older four-color caches are migrated with derived fallback colors until the
+first full appearance message arrives. First run or invalid
 cache uses Classic. The semantic disconnected warning remains red.
 A native spinner paints immediately on the continuous saved background
 while the first WebView initializes and navigates. Its antialiased ring

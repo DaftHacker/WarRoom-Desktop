@@ -984,7 +984,7 @@ private:
                     // from a probe. Trusted HTML chrome waits for ready.
                     if(localPage&&!offlineResourceReady_&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
                     if(((trusted&&!waitingForBackend_)||(localPage&&offlineResourceReady_))&&message.size()<=80&&HandleHtmlChrome(messageOrigin,message))return S_OK;
-                    if(trusted&&!waitingForBackend_&&message.size()<=80&&CurrentChatSource()==messageOrigin)
+                    if(trusted&&!waitingForBackend_&&message.size()<=112&&CurrentChatSource()==messageOrigin)
                     {
                         // The palette belongs to the primary page, independent
                         // of native browser availability, visibility or window mode.

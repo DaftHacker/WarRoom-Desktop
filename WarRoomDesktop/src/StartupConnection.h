@@ -236,19 +236,17 @@ button{font:inherit;color:inherit;cursor:pointer}
         const auto replace=[&html](const wchar_t* from,const wchar_t* to){
             const auto at=html.find(from);if(at!=std::wstring::npos)html.replace(at,wcslen(from),to);
         };
-        if(palette&&palette->Valid())
+        if(palette&&palette->Valid()&&palette->mode!=1)
         {
-            const wchar_t* names[]={L"--bg",L"--text",L"--accent",L"--line"};
+            const wchar_t* names[]={L"--bg",L"--text",L"--accent",L"--line",L"--panel",L"--panel2",L"--muted"};
             std::wstring style=L"<style>:root{";
             for(size_t i=0;i<palette->colors.size();++i)
                 style+=std::wstring(names[i])+L":"+desktop_title::HexColor(palette->colors[i])+L";";
-            style+=L"--panel:color-mix(in srgb,var(--bg) 95%,var(--text));"
-                L"--panel2:color-mix(in srgb,var(--bg) 91%,var(--text));"
-                L"--muted:color-mix(in srgb,var(--bg) 35%,var(--text));"
-                L"--accent2:color-mix(in srgb,var(--accent) 76%,var(--text));"
+            style+=L"--accent2:color-mix(in srgb,var(--accent) 76%,var(--text));"
                 L"}body{background:var(--bg);color:var(--text)}"
-                L".connection-overlay{background:transparent}"
+                L".connection-overlay{background:color-mix(in srgb,var(--bg) 76%,transparent)}"
                 L".connection-card{background:linear-gradient(145deg,var(--panel2),var(--panel));box-shadow:0 24px 80px #0008}"
+                L".connection-overlay[data-state=disconnected] .connection-card{border-color:var(--red,#ef7777)}"
                 L".connection-copy strong{color:var(--text)}.connection-copy span{color:var(--muted)}"
                 L".connection-overlay:not([data-state=disconnected]) .connection-state{color:var(--accent);border-color:var(--line)}"
                 L".connection-overlay:not([data-state=disconnected]) .connection-spinner{border-top-color:var(--accent)}</style>";
