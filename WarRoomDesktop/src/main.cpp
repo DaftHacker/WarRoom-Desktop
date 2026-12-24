@@ -9,6 +9,7 @@
 #include "StartupConnection.h"
 #include "NativeTitleBar.h"
 #include "NativeResizeZones.h"
+#include "DesktopUpdater.h"
 #include <windowsx.h>
 #include <dwmapi.h>
 #pragma comment(lib,"dwmapi.lib")
@@ -285,6 +286,7 @@ public:
         ShowWindow(hwnd_, startMaximized_ ? SW_SHOWMAXIMIZED : (hasPlacement?SW_SHOWNORMAL:showCommand));
         UpdateWindow(hwnd_);
         InitializeWebView();
+        updater_.Check(); // Small asynchronous manifest only; backend-independent.
         SetTimer(hwnd_, 1, 250, nullptr);
         SetTimer(hwnd_, 2, 16, nullptr);
 
@@ -463,7 +465,7 @@ private:
             break;
 
         case WM_TIMER:
-            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();TickLiveDisconnect();
+            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();TickLiveDisconnect();TickDesktopUpdate();
                 if(placementDirty_&&GetTickCount64()>=placementSaveAt_)SavePlacement();return 0;}
             if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(presentationCover_?presentationCover_:hwnd_,&area,FALSE);}return 0;}
             break;
@@ -1122,6 +1124,7 @@ private:
                     CoTaskMemFree(source);
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
+                    if(HandleDesktopUpdate(messageOrigin,message))return S_OK;
                     // Only the legacy native-caption fallback may reveal
                     // from a probe. Trusted HTML chrome waits for ready.
                     if(localPage&&!offlineResourceReady_&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
@@ -1412,6 +1415,11 @@ private:
     void TickConnection()
     {
         if(!localBackend_||!webView_||!waitingForBackend_)return;
+        // Keep an already-presented offline update choice in place instead
+        // of switching documents underneath its buttons. Decline resumes
+        // the same normal reconnect machinery immediately.
+        if(waitingPageShown_&&updater_.Prompt()&&!desktopUpdateSource_.empty()&&
+            desktopUpdateSource_==CurrentChatSource())return;
         if(probe_.valid())
         {
             if(probe_.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
@@ -1500,6 +1508,46 @@ private:
         }
         NoteDwmWindowMode();QueueDwmFrameRefresh();
         browserPane_.ReportFullscreen(fullscreen_);
+    }
+
+    void ReportDesktopUpdate()
+    {
+        if(webView_&&!desktopUpdateSource_.empty()&&desktopUpdateSource_==CurrentChatSource())
+            webView_->PostWebMessageAsString(updater_.Status().c_str());
+    }
+
+    void RestartDesktopUpdate()
+    {
+        if(updater_.Restart()){ReportDesktopUpdate();PostMessageW(hwnd_,WM_CLOSE,0,0);}
+        else ReportDesktopUpdate();
+    }
+
+    void TickDesktopUpdate()
+    {
+        if(!updater_.Tick())return;
+        ReportDesktopUpdate();
+        // Only an explicit install command can produce a verified staged file.
+        if(updater_.ReadyToRestart())RestartDesktopUpdate();
+    }
+
+    bool HandleDesktopUpdate(const std::wstring& source,const std::wstring& message)
+    {
+        constexpr wchar_t prefix[]=L"WR_DESKTOP_UPDATE/1\t";
+        if(message.compare(0,std::size(prefix)-1,prefix)!=0)return false;
+        if(CurrentChatSource()!=source||message.size()>64)return true;
+        const bool offline=OfflineSource(source)&&(!offlineResourceReady_||offlineResponseServed_);
+        const bool live=!waitingForBackend_&&localBackend_&&native_browser::Origin(source)==native_browser::Origin(startUrl_);
+        if(!offline&&!live)return true;
+        const auto action=message.substr(std::size(prefix)-1);
+        if(action==L"probe"){desktopUpdateSource_=source;ReportDesktopUpdate();return true;}
+        if(desktopUpdateSource_!=source)return true;
+        if(action==L"check")updater_.Check();
+        else if(action==L"dismiss"){updater_.Dismiss();nextProbe_=0;}
+        else if(action==L"install"){
+            if(updater_.ReadyToRestart())RestartDesktopUpdate();
+            else updater_.Install();
+        }
+        ReportDesktopUpdate();return true;
     }
 
     void ConfigureWebView()
@@ -1677,6 +1725,8 @@ private:
     std::wstring chromePendingProbe_,chromeOfferSource_;
     startup_connection::State waitingState_=startup_connection::State::Offline;
     startup_connection::ReconnectPolicy reconnectPolicy_;
+    desktop_update::Updater updater_;
+    std::wstring desktopUpdateSource_;
     std::future<startup_connection::State> probe_;
     std::future<startup_connection::State> disconnectProbe_;
     std::wstring disconnectId_,disconnectSource_;
@@ -1704,6 +1754,7 @@ private:
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    if(const auto update=desktop_update::RunHelper())return *update;
     WarRoomDesktopApp app;
     return app.Run(instance, showCommand);
 }

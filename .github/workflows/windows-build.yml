@@ -1,75 +1,79 @@
-name: Windows build
+name: Windows build and Desktop release
 
 on:
   push:
     branches: [main]
     paths:
-      - "**.cpp"
-      - "**.h"
-      - "**.vcxproj"
-      - "**.filters"
-      - "**.manifest"
-      - "**.rc"
-      - "**.ico"
-      - "**.ini"
-      - "**.config"
-      - "*.sln"
+      - "WarRoomDesktop/**"
+      - "tests/**"
+      - "NuGet.Config"
+      - "WarRoomDesktop.sln"
       - ".vsconfig"
       - ".github/workflows/windows-build.yml"
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test version and manifest policy
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror tests/desktop_update_policy_test.cpp -o /tmp/desktop_update_policy_test
+          /tmp/desktop_update_policy_test
+          node tests/desktop_update_offline_test.js
   build:
-    name: Release x64
+    needs: policy
     runs-on: windows-2022
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up MSBuild
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Set up NuGet
-        uses: NuGet/setup-nuget@v2
-
-      - name: Restore pinned NuGet packages
-        run: nuget restore WarRoomDesktop.sln -ConfigFile NuGet.Config -NonInteractive
-
-      - name: Build WarRoom Desktop
-        run: msbuild WarRoomDesktop.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
-
-      - name: Package pinned Desktop host
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - run: nuget restore WarRoomDesktop.sln -ConfigFile NuGet.Config -NonInteractive
+      - name: Stamp a unique release build version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = 'WarRoomDesktop/src/DesktopUpdatePolicy.h'
+          $policy = Get-Content $path -Raw
+          if ($policy -notmatch 'kVersion="([0-9]+)\.([0-9]+)\.0"') { throw 'Source version must have a zero build revision' }
+          $version = "{0}.{1}.{2}" -f $Matches[1], $Matches[2], $env:GITHUB_RUN_NUMBER
+          if ([int]$env:GITHUB_RUN_NUMBER -gt 999999 -or [int]$env:GITHUB_RUN_NUMBER -lt 1) { throw 'Build revision out of range' }
+          $policy = [regex]::Replace($policy, 'kVersion="[0-9]+\.[0-9]+\.[0-9]+"', ('kVersion="' + $version + '"'))
+          [System.IO.File]::WriteAllText((Join-Path $PWD $path), $policy, [System.Text.UTF8Encoding]::new($false))
+      - run: msbuild WarRoomDesktop.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+      - name: Prepare versioned release assets
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $policy = Get-Content WarRoomDesktop/src/DesktopUpdatePolicy.h -Raw
+          if ($policy -notmatch 'kVersion="([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'Missing version' }
+          $version = $Matches[1]
           $exe = 'bin/x64/Release/WarRoomDesktop.exe'
-          if (!(Test-Path $exe -PathType Leaf)) { throw 'Desktop executable was not produced' }
-          $staging = Join-Path $env:RUNNER_TEMP 'warroom-desktop-package'
-          New-Item -ItemType Directory -Path $staging -Force | Out-Null
-          Copy-Item $exe (Join-Path $staging 'WarRoomDesktop.exe')
+          if (!(Test-Path $exe -PathType Leaf)) { throw 'Desktop build did not produce executable' }
+          $size = (Get-Item $exe).Length
+          if ($size -lt 1024 -or $size -gt 64MB) { throw 'Executable size out of bounds' }
           $digest = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $receipt = [ordered]@{
-            source = $env:GITHUB_SHA
-            webview2 = '1.0.4370.26'
-            files = [ordered]@{ 'WarRoomDesktop.exe' = $digest }
-          } | ConvertTo-Json -Depth 4
-          [System.IO.File]::WriteAllText((Join-Path $staging 'receipt.json'), $receipt, [System.Text.UTF8Encoding]::new($false))
-          Compress-Archive -Path (Join-Path $staging '*') -DestinationPath "WarRoomDesktop-$env:GITHUB_SHA-win-x64.zip"
-      - name: Save Desktop release package
+          New-Item -ItemType Directory release | Out-Null
+          Copy-Item $exe release/WarRoomDesktop-win-x64.exe
+          $manifest = "warroom-desktop-release-v1" + [char]10 + "version=$version" + [char]10 + "sha256=$digest" + [char]10 + "bytes=$size" + [char]10
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'release/WarRoomDesktop-win-x64.manifest'), $manifest, [System.Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
         with:
-          name: desktop-release-package
-          path: WarRoomDesktop-${{ github.sha }}-win-x64.zip
+          name: stable-desktop-release
+          path: release/*
           if-no-files-found: error
-
   publish:
-    name: Publish commit-pinned Desktop package
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
@@ -78,21 +82,25 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-release-package
-      - name: Publish immutable-by-convention release package
+          name: stable-desktop-release
+      - name: Verify assets and publish stable version
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          tag="desktop-${GITHUB_SHA}"
-          asset="WarRoomDesktop-${GITHUB_SHA}-win-x64.zip"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$asset"; then
-              echo "Pinned release asset already published."
-            else
-              gh release upload "$tag" "$asset" --repo "$GITHUB_REPOSITORY"
-            fi
-          else
-            gh release create "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WarRoom Desktop ${GITHUB_SHA:0:12}" --notes "Pinned Windows x64 browser host, built from ${GITHUB_SHA}." --latest=false
+          version="$(sed -n 's/^version=//p' WarRoomDesktop-win-x64.manifest)"
+          [[ "$version" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]]
+          digest="$(sed -n 's/^sha256=//p' WarRoomDesktop-win-x64.manifest)"
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$digest" WarRoomDesktop-win-x64.exe | sha256sum --check -
+          [[ "$(stat -c %s WarRoomDesktop-win-x64.exe)" = "$(sed -n 's/^bytes=//p' WarRoomDesktop-win-x64.manifest)" ]]
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "Version already published. Existing release is unchanged." >&2; exit 1
           fi
+          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName' 2>/dev/null || true)"
+          if [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -1)" != "$tag" ]]; then
+            echo "A newer stable build already exists; not publishing an older version."; exit 0
+          fi
+          gh release create "$tag" WarRoomDesktop-win-x64.exe WarRoomDesktop-win-x64.manifest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WarRoom Desktop $version" --notes "Verified Windows x64 executable from $GITHUB_SHA." --latest

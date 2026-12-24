@@ -181,6 +181,15 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
 .connection-overlay[data-state="loading"] .connection-spinner{width:96px;height:96px;flex:0 0 96px}
 )wrhtml";
         html+= LR"wrhtml(.connection-overlay[data-state="loading"] :is(.connection-copy,.connection-state){display:none}
+.connection-card[hidden]{display:none!important}
+.connection-overlay[data-state="disconnected"] .desktop-update-card{border-color:var(--line)}
+.desktop-update-card .connection-copy{gap:9px}
+.desktop-update-card .desktop-update-actions{display:flex;justify-content:center;gap:8px}
+.desktop-update-card .desktop-update-actions button{padding:7px 13px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.desktop-update-card .desktop-update-actions .primary{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+.desktop-update-card button:disabled{opacity:.6;cursor:default}
+.desktop-update-card .connection-spinner{border-top-color:var(--accent)!important}
+.desktop-update-card .connection-spinner[hidden]{display:none!important}
 </style></head><body>
 <header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
   <span class="desktop-chrome-spacer" aria-hidden="true"></span>
@@ -191,13 +200,24 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
   </div>
 </header>
 <div id="connection-overlay" class="connection-overlay" data-state="WR_STATE" role="status" aria-live="polite" aria-atomic="true">
-  <div class="connection-card">
+  <div id="offline-connection-card" class="connection-card">
     <div class="connection-spinner" aria-hidden="true"></div>
     <div class="connection-copy">
       <strong id="connection-title">WR_TITLE</strong>
       <span id="connection-detail">WR_DETAIL</span>
     </div>
     <span class="connection-state" id="connection-state-label">WR_LABEL</span>
+  </div>
+  <div id="offline-desktop-update" class="connection-card desktop-update-card" hidden role="dialog" aria-modal="true" aria-labelledby="offline-update-title">
+    <div id="offline-update-spinner" class="connection-spinner" aria-hidden="true" hidden></div>
+    <div class="connection-copy">
+      <strong id="offline-update-title">WarRoom Desktop update available</strong>
+      <span id="offline-update-version"></span><span id="offline-update-detail" role="status"></span>
+      <div class="desktop-update-actions">
+        <button id="offline-update-later" type="button">Not now</button>
+        <button id="offline-update-install" type="button" class="primary">Update &amp; restart</button>
+      </div>
+    </div>
   </div>
 </div>
 <script>
@@ -206,11 +226,31 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
   if (!bridge) return;
   const prefix="WR_DESKTOP_CHROME/1", header=document.getElementById("desktop-window-chrome");
   const send=command=>bridge.postMessage(prefix+"\t"+command);
-  let acknowledged=false;
-  const probe=setInterval(()=>{if(acknowledged)clearInterval(probe);else send("probe")},900);
+  const updatePrefix="WR_DESKTOP_UPDATE/1",updateSend=command=>bridge.postMessage(updatePrefix+"\t"+command);
+  const offlineCard=document.getElementById("offline-connection-card"),updateCard=document.getElementById("offline-desktop-update");
+  const install=document.getElementById("offline-update-install"),later=document.getElementById("offline-update-later");
+  install.addEventListener("click",event=>{if(event.isTrusted){install.disabled=true;updateSend("install")}});
+  later.addEventListener("click",event=>{if(event.isTrusted)updateSend("dismiss")});
+  function renderUpdate(fields){
+    if(fields.length!==6)return;
+    const [,state,current,version,detail,offer]=fields;
+    const show=offer==="1"&&["available","downloading","download_ready","restarting"].includes(state);
+    updateCard.hidden=!show;offlineCard.hidden=show;
+    if(!show)return;
+    const busy=state==="downloading"||state==="restarting";
+    document.getElementById("offline-update-title").textContent=busy?"Updating WarRoom Desktop…":"WarRoom Desktop update available";
+    document.getElementById("offline-update-version").textContent="Version "+current+" → "+version;
+    document.getElementById("offline-update-detail").textContent=detail;
+    document.getElementById("offline-update-spinner").hidden=!busy;
+    install.disabled=busy;later.disabled=busy;
+    install.textContent=state==="download_ready"?"Restart and install":"Update & restart";
+  }
+  let acknowledged=false,updateAcknowledged=false;
+  const probe=setInterval(()=>{if(acknowledged&&updateAcknowledged)clearInterval(probe);else {if(!acknowledged)send("probe");if(!updateAcknowledged)updateSend("probe")}},900);
   bridge.addEventListener("message",event=>{
     if(typeof event.data!=="string")return;
     const fields=event.data.split("\t");
+    if(fields[0]===updatePrefix){updateAcknowledged=true;renderUpdate(fields);return;}
     if(fields[0]!==prefix)return;
     if(fields.length===2&&fields[1]==="available"){
       header.hidden=false;
@@ -224,7 +264,7 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
       header.hidden=true;
       document.documentElement.removeAttribute("data-warroom-desktop-chrome");
     }else if(fields.length===3&&fields[1]==="state"&&(fields[2]==="normal"||fields[2]==="maximized")){
-      acknowledged=true;clearInterval(probe);
+      acknowledged=true;if(updateAcknowledged)clearInterval(probe);
       const maximized=fields[2]==="maximized",button=document.getElementById("desktop-window-maximize");
       header.dataset.windowState=maximized?"maximized":"normal";
       button.title=maximized?"Restore":"Maximize";button.setAttribute("aria-label",button.title);
@@ -232,7 +272,7 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
   });
   for(const button of header.querySelectorAll("button[data-chrome]"))
     button.addEventListener("click",event=>{if(event.isTrusted&&acknowledged)send(button.dataset.chrome)});
-  send("probe");
+  send("probe");updateSend("probe");
 })();
 </script>
 </body></html>)wrhtml";

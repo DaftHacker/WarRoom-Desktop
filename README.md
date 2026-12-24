@@ -114,10 +114,9 @@ Included:
 
 Not included yet:
 - Starting or stopping WarRoom's Python bootstrap
-- Detecting whether the WarRoom backend is already running
 - Tray icon, global hotkey, or quick-chat window
 - Custom navigation policy or external-link handling
-- Installer or packaged executable
+- Full Windows installer (the updater distributes the standalone portable executable)
 
 Those can be added after the basic embedded viewer is built and tested on the target Windows machine.
 
@@ -297,3 +296,53 @@ The Python portable tests verify the relay and tool adapter with a simulated
 desktop host; the actual Windows compositor, navigation, tabs, and WebView2 UI
 still require a desktop run. Do not import or enter real account credentials
 until the separate profile/account permission workflow is verified.
+
+
+## Desktop updates (independent of WarRoom)
+
+Desktop starts a background version check against the fixed
+`DaftHacker/WarRoom-Desktop` GitHub Releases channel immediately after opening
+its window. The small manifest check never gates WebView2 startup or backend
+health. No executable is downloaded without clicking Update. When the backend
+is disconnected, the bundled, theme-aware HTML replaces only the disconnected
+card with the update choice; Not now restores the existing card and automatic
+reconnect. The connected WebUI uses the same native state in App Settings →
+Application & dependency updates, and the matching update dialog. Ordinary
+browser sessions and guest websites do not get this protocol. The host does
+not accept arbitrary update URLs, executable paths, or commands from HTML.
+
+Each successful main Windows workflow stamps the source version
+(`0.1.0` locally) with the workflow run number, packages the x64 executable and
+a bounded manifest containing version, byte length and SHA-256, and publishes
+a new `vMAJOR.MINOR.BUILD` GitHub release. Pull requests never publish releases.
+Only the separate Desktop executable is replaced; the user's INI, profile,
+theme, placement, backend and other files are untouched. An existing release
+is never overwritten. The official GitHub HTTPS origin and release digest
+establish integrity; these are not independent Authenticode signatures.
+
+The native downloader checks the exact recorded size, x64 PE header and
+SHA-256 before staging the file adjacent to the running executable. It
+starts a copy of the current updater code with an inherited process handle,
+then closes Desktop normally. The helper waits for that exact process to
+exit, verifies the staged executable again, replaces the original with a
+backup, and restarts the new build. Failed replacement or immediate launch
+failure reports an error and attempts to retain or restore the old version.
+A backup remains beside the executable for manual recovery. No privilege
+elevation, installer scripts, source compilation or dependency updates are
+performed by the running app.
+
+**First release:** the repository needs to be public for anonymous release
+downloads, and the Windows runner must actually compile and publish a
+successful release. Existing builds predating this feature require one last
+manual build or download of the new executable. The version check safely
+reports unavailable when a private repository or no stable release is
+accessible. The source and portable fixtures do not by themselves establish
+live Windows updater acceptance.
+
+**Validation:** `c++ -std=c++17 tests/desktop_update_policy_test.cpp -o /tmp/update-policy && /tmp/update-policy`
+checks numeric versions and malformed manifests. `node tests/desktop_update_offline_test.js`
+checks offline prompt, decline and install messaging. Test the actual Windows
+upgrade from one published version to a newer one with backend both running
+and stopped, checking that the app restarts and the original INI and profiles
+are preserved. Also verify a failed download, declined update and unwritable
+installation path leave the original executable intact.
