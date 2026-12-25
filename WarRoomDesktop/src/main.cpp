@@ -1125,6 +1125,7 @@ private:
                     if((!trusted&&!localPage)||FAILED(args->TryGetWebMessageAsString(&value))||!value)return S_OK;
                     const std::wstring message(value);CoTaskMemFree(value);
                     if(HandleDesktopUpdate(messageOrigin,message))return S_OK;
+                    if(HandleDesktopMicrophonePermission(messageOrigin,message))return S_OK;
                     // Only the legacy native-caption fallback may reveal
                     // from a probe. Trusted HTML chrome waits for ready.
                     if(localPage&&!offlineResourceReady_&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
@@ -1550,6 +1551,63 @@ private:
         ReportDesktopUpdate();return true;
     }
 
+    // Reset only the microphone permission in the primary local chat
+    // profile. The managed browser uses a different profile and is untouched.
+    ComPtr<ICoreWebView2Profile4> MicrophonePermissionProfile()const
+    {
+        ComPtr<ICoreWebView2_13> webView13;
+        ComPtr<ICoreWebView2Profile> profile;
+        ComPtr<ICoreWebView2Profile4> permissions;
+        if(webView_&&SUCCEEDED(webView_.As(&webView13))&&webView13&&
+           SUCCEEDED(webView13->get_Profile(&profile))&&profile)
+            profile.As(&permissions);
+        return permissions;
+    }
+
+    bool MicrophonePermissionSource(const std::wstring& source)const
+    {
+        const auto origin=native_browser::Origin(startUrl_);
+        return localBackend_&&!waitingForBackend_&&!OfflineSource(source)&&
+            native_browser::LocalOrigin(origin)&&native_browser::Origin(source)==origin&&
+            CurrentChatSource()==source;
+    }
+
+    bool HandleDesktopMicrophonePermission(const std::wstring& source,const std::wstring& message)
+    {
+        constexpr wchar_t prefix[]=L"WR_DESKTOP_MIC/1\t";
+        if(message.compare(0,std::size(prefix)-1,prefix)!=0)return false;
+        if(!MicrophonePermissionSource(source)||message.size()>32)return true;
+        const auto action=message.substr(std::size(prefix)-1);
+        if(action!=L"probe"&&action!=L"reset")return true;
+        const auto reply=[this](const wchar_t* status){
+            if(webView_)webView_->PostWebMessageAsString((std::wstring(L"WR_DESKTOP_MIC/1\t")+status).c_str());
+        };
+        const auto profile=MicrophonePermissionProfile();
+        if(!profile){reply(L"unavailable");return true;}
+        if(microphonePermissionResetPending_){reply(L"resetting");return true;}
+        if(action==L"probe"){reply(L"available");return true;}
+
+        const auto origin=native_browser::Origin(startUrl_);
+        microphonePermissionResetPending_=true;
+        reply(L"resetting");
+        // DEFAULT removes the persisted Allow/Deny for this origin and kind;
+        // it is not ALLOW. The next real capture request uses the browser's
+        // permission prompt and still respects Windows privacy/policy.
+        const HRESULT hr=profile->SetPermissionState(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+            origin.c_str(),COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+            Callback<ICoreWebView2SetPermissionStateCompletedHandler>(
+                [this,source](HRESULT result)->HRESULT
+                {
+                    microphonePermissionResetPending_=false;
+                    if(MicrophonePermissionSource(source)&&webView_)
+                        webView_->PostWebMessageAsString(SUCCEEDED(result)?
+                            L"WR_DESKTOP_MIC/1\treset":L"WR_DESKTOP_MIC/1\tfailed");
+                    return S_OK;
+                }).Get());
+        if(FAILED(hr)){microphonePermissionResetPending_=false;reply(L"failed");}
+        return true;
+    }
+
     void ConfigureWebView()
     {
         if (!webView_)
@@ -1714,6 +1772,7 @@ private:
     std::vector<SpinnerSample> spinnerSamples_;
     std::vector<std::uint32_t> spinnerFrame_;
     bool localBackend_=false,waitingForBackend_=true,waitingPageShown_=false;
+    bool microphonePermissionResetPending_=false;
     bool offlineResourceReady_=false,offlineResponseServed_=false,chromeOfflineNavigation_=false;
     std::wstring offlineUrl_,offlineHtml_;
     bool chromeRegionsEnabled_=false,chromeRegionsForNavigation_=false,chromeDocumentLoaded_=false,htmlChromeReady_=false;

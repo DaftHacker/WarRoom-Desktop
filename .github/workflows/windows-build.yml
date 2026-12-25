@@ -30,6 +30,7 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror tests/desktop_update_policy_test.cpp -o /tmp/desktop_update_policy_test
           /tmp/desktop_update_policy_test
           node tests/desktop_update_offline_test.js
+          node tests/desktop_microphone_permission_test.js
   build:
     needs: policy
     runs-on: windows-2022
