@@ -30,10 +30,17 @@ function Wait-For([scriptblock]$Predicate, [string]$Failure, [int]$Seconds=15) {
         if ($value) { return $value }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
+    foreach ($p in $processes) {
+        $p.Refresh()
+        Write-Host "Desktop process PID=$($p.Id) exited=$($p.HasExited) mainWindow=$($p.MainWindowHandle) title=$($p.MainWindowTitle)"
+        if ($p.HasExited) { Write-Host "Exit code: $($p.ExitCode)" }
+    }
     throw $Failure
 }
 function App-Window {
-    return [SingleInstanceSmoke]::FindWindow("WarRoomDesktopWindow", $null)
+    # PowerShell can coerce a null string argument to an empty title. Match
+    # the actual native class and fixed window title explicitly.
+    return [SingleInstanceSmoke]::FindWindow("WarRoomDesktopWindow", "WarRoom")
 }
 function Window-Owner([IntPtr]$Window) {
     [uint32]$ownerPid = 0
