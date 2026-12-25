@@ -189,8 +189,6 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
 .desktop-update-card .desktop-update-actions button{padding:7px 13px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
 .desktop-update-card .desktop-update-actions .primary{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .desktop-update-card button:disabled{opacity:.6;cursor:default}
-.desktop-update-card .connection-spinner{border-top-color:var(--accent)!important}
-.desktop-update-card .connection-spinner[hidden]{display:none!important}
 </style></head><body>
 <header id="desktop-window-chrome" aria-label="WarRoom window controls" hidden data-window-state="normal">
   <span class="desktop-chrome-spacer" aria-hidden="true"></span>
@@ -210,7 +208,6 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
     <span class="connection-state" id="connection-state-label">WR_LABEL</span>
   </div>
   <div id="offline-desktop-update" class="connection-card desktop-update-card" hidden role="dialog" aria-modal="true" aria-labelledby="offline-update-title">
-    <div id="offline-update-spinner" class="connection-spinner" aria-hidden="true" hidden></div>
     <div class="connection-copy">
       <strong id="offline-update-title">WarRoom Desktop update available</strong>
       <span id="offline-update-version"></span><span id="offline-update-detail" role="status"></span>
@@ -230,7 +227,7 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
   const updatePrefix="WR_DESKTOP_UPDATE/1",updateSend=command=>bridge.postMessage(updatePrefix+"\t"+command);
   const offlineCard=document.getElementById("offline-connection-card"),updateCard=document.getElementById("offline-desktop-update");
   const install=document.getElementById("offline-update-install"),later=document.getElementById("offline-update-later");
-  install.addEventListener("click",event=>{if(event.isTrusted){install.disabled=true;updateSend("install")}});
+  install.addEventListener("click",event=>{if(event.isTrusted&&!install.disabled){install.disabled=true;updateSend("install")}});
   later.addEventListener("click",event=>{if(event.isTrusted)updateSend("dismiss")});
   function renderUpdate(fields){
     if(fields.length!==6)return;
@@ -242,7 +239,6 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
     document.getElementById("offline-update-title").textContent=busy?"Updating WarRoom Desktop\u2026":"WarRoom Desktop update available";
     document.getElementById("offline-update-version").textContent="Version "+current+" \u2192 "+version;
     document.getElementById("offline-update-detail").textContent=detail;
-    document.getElementById("offline-update-spinner").hidden=!busy;
     install.disabled=busy;later.disabled=busy;
     install.textContent=state==="download_ready"?"Restart and install":"Update & restart";
   }
