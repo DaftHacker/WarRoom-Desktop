@@ -74,6 +74,7 @@ namespace startup_connection
                              bool directChrome=false,bool maximized=false)
     {
         // Separate runtime appends avoid MSVC's per-literal size limit (C2026).
+        // Keep the raw HTML/JS source ASCII; JS Unicode escapes avoid native compiler code-page drift.
         std::wstring html=LR"wrhtml(<!doctype html>
 <html lang="en" data-warroom-theme="classic"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -238,8 +239,8 @@ html[data-warroom-desktop-chrome] .connection-overlay{top:0!important;padding-to
     updateCard.hidden=!show;offlineCard.hidden=show;
     if(!show)return;
     const busy=state==="downloading"||state==="restarting";
-    document.getElementById("offline-update-title").textContent=busy?"Updating WarRoom Desktop…":"WarRoom Desktop update available";
-    document.getElementById("offline-update-version").textContent="Version "+current+" → "+version;
+    document.getElementById("offline-update-title").textContent=busy?"Updating WarRoom Desktop\u2026":"WarRoom Desktop update available";
+    document.getElementById("offline-update-version").textContent="Version "+current+" \u2192 "+version;
     document.getElementById("offline-update-detail").textContent=detail;
     document.getElementById("offline-update-spinner").hidden=!busy;
     install.disabled=busy;later.disabled=busy;

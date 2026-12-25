@@ -13,12 +13,14 @@ function fixture(){
 }
 const p="WR_DESKTOP_UPDATE/1",message=(state,offer)=>[p,state,"0.1.0","0.2.0","Status",offer].join("\t");
 {
- const f=fixture();vm.runInNewContext((()=>{const header=fs.readFileSync(path.join(__dirname,"../WarRoomDesktop/src/StartupConnection.h"),"utf8");return header.slice(header.indexOf("<script>")+8,header.indexOf("</script>"));})(),f.context);
+ const f=fixture();vm.runInNewContext((()=>{const header=fs.readFileSync(path.join(__dirname,"../WarRoomDesktop/src/StartupConnection.h"),"utf8");assert.ok([...header].every(c=>c.codePointAt(0)<128),"Embedded offline HTML must not depend on MSVC source encoding");return header.slice(header.indexOf("<script>")+8,header.indexOf("</script>"));})(),f.context);
  assert.ok(f.wire.includes(p+"\tprobe"));
  f.receive(message("available","1"));assert.equal(f.element("offline-connection-card").hidden,true);assert.equal(f.element("offline-desktop-update").hidden,false);
+ assert.equal(f.element("offline-update-version").textContent,"Version 0.1.0 \u2192 0.2.0");
  f.click("offline-update-later");assert.equal(f.wire.at(-1),p+"\tdismiss");
  f.receive(message("available","0"));assert.equal(f.element("offline-connection-card").hidden,false);assert.equal(f.element("offline-desktop-update").hidden,true);
  f.receive(message("available","1"));f.click("offline-update-install");assert.equal(f.wire.at(-1),p+"\tinstall");
  f.receive(message("downloading","1"));assert.equal(f.element("offline-update-later").disabled,true);assert.equal(f.element("offline-update-spinner").hidden,false);
+ assert.equal(f.element("offline-update-title").textContent,"Updating WarRoom Desktop\u2026");
 }
 console.log("Desktop offline update checks passed");
