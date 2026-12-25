@@ -31,6 +31,7 @@ jobs:
           /tmp/desktop_update_policy_test
           node tests/desktop_update_offline_test.js
           node tests/desktop_microphone_permission_test.js
+          node tests/desktop_single_instance_test.js
   build:
     needs: policy
     runs-on: windows-2022
@@ -51,6 +52,9 @@ jobs:
           $policy = [regex]::Replace($policy, 'kVersion="[0-9]+\.[0-9]+\.[0-9]+"', ('kVersion="' + $version + '"'))
           [System.IO.File]::WriteAllText((Join-Path $PWD $path), $policy, [System.Text.UTF8Encoding]::new($false))
       - run: msbuild WarRoomDesktop.sln /m /p:Configuration=Release /p:Platform=x64 /verbosity:minimal
+      - name: Test actual Desktop single-instance entrypoint
+        shell: pwsh
+        run: ./tests/desktop_single_instance_smoke.ps1 -Executable bin/x64/Release/WarRoomDesktop.exe
       - name: Prepare versioned release assets
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: pwsh

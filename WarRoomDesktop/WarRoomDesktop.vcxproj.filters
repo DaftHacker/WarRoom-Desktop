@@ -26,6 +26,7 @@
     <ClInclude Include="src\StartupReconnectPolicy.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\DesktopUpdatePolicy.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\DesktopUpdater.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\SingleInstance.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\NativeTitleBar.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\NativeResizeZones.h"><Filter>Source Files</Filter></ClInclude>
     <ResourceCompile Include="src\warroom.rc"><Filter>Source Files</Filter></ResourceCompile>

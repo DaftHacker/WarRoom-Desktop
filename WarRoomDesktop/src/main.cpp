@@ -10,6 +10,7 @@
 #include "NativeTitleBar.h"
 #include "NativeResizeZones.h"
 #include "DesktopUpdater.h"
+#include "SingleInstance.h"
 #include <windowsx.h>
 #include <dwmapi.h>
 #pragma comment(lib,"dwmapi.lib")
@@ -29,7 +30,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace
 {
-    constexpr wchar_t kWindowClassName[] = L"WarRoomDesktopWindow";
+    constexpr auto& kWindowClassName=single_instance::kWindowClassName;
     constexpr wchar_t kWindowTitle[] = L"WarRoom";
     constexpr wchar_t kDefaultStartUrl[] = L"http://127.0.0.1:7860";
     constexpr int kInitialWidth = 1280;
@@ -339,6 +340,10 @@ private:
     {
         switch (message)
         {
+        case single_instance::kActivateMessage:
+            single_instance::RestoreAndFocus(hwnd_);
+            return 0;
+
         case WM_NCCALCSIZE:
         {
             // Fullscreen consumes the monitor. Normal windows retain a
@@ -1813,7 +1818,15 @@ private:
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 {
+    // The verified updater helper is not an interactive Desktop instance.
     if(const auto update=desktop_update::RunHelper())return *update;
+    single_instance::Guard instanceGuard;
+    const auto admission=instanceGuard.Acquire();
+    if(admission==single_instance::Admission::Existing||admission==single_instance::Admission::Busy)return 0;
+    if(admission!=single_instance::Admission::Primary){
+        ShowError(nullptr,L"Could not initialize WarRoom Desktop's single-instance guard.");
+        return 1;
+    }
     WarRoomDesktopApp app;
     return app.Run(instance, showCommand);
 }

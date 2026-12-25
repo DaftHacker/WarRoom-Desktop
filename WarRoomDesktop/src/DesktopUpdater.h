@@ -13,6 +13,7 @@
 #include <cwchar>
 #include <optional>
 #include "DesktopUpdatePolicy.h"
+#include "SingleInstance.h"
 
 #pragma comment(lib,"winhttp.lib")
 #pragma comment(lib,"bcrypt.lib")
@@ -143,7 +144,7 @@ inline std::optional<int> RunHelper(){
     if(argc<2||wcscmp(argv[1],L"--apply-desktop-update")!=0){LocalFree(argv);return {};}
     int result=1;
     const auto run=[&]()->bool{
-        if(argc!=6)return false;
+        if(argc!=7)return false;
         auto ascii=[](const wchar_t* value){std::string s;for(;*value;++value){if(*value>127)return std::string{};s+=static_cast<char>(*value);}return s;};
         auto pid=Number(ascii(argv[2]),0xffffffffu),size=Number(ascii(argv[5]),kMaxAsset);
         const auto digest=ascii(argv[4]);
@@ -152,6 +153,12 @@ inline std::optional<int> RunHelper(){
         if(!raw||!end||*end)return false;
         File parent(reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(raw)));
         if(GetProcessId(parent.h)!=*pid)return false;
+        wchar_t* gateEnd=nullptr;const auto gateRaw=_wcstoui64(argv[6],&gateEnd,10);
+        if(!gateRaw||!gateEnd||*gateEnd)return false;
+        File gate(reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(gateRaw)));
+        DWORD gateFlags=0;
+        if(!gate||!GetHandleInformation(gate.h,&gateFlags)||
+           !single_instance::UpdateGateActive(single_instance::UpdateGateName()))return false;
         const auto self=Self(),dir=Directory(self),target=dir+L"WarRoomDesktop.exe";
         if(dir.empty()||!SamePath(self,Helper(dir,*pid)))return false;
         const auto candidate=Candidate(dir,*pid),backup=Backup(dir,*pid);
@@ -180,6 +187,10 @@ inline std::optional<int> RunHelper(){
 inline bool StartHelper(const Release& release){
     const auto self=Self(),dir=Directory(self);const DWORD pid=GetCurrentProcessId();
     if(dir.empty()||!SamePath(self,dir+L"WarRoomDesktop.exe"))return false;
+    // Keep the replacement window closed to normal launches, including
+    // the interval after the parent process has exited.
+    File gate(single_instance::CreateUpdateGate());
+    if(!gate)return false;
     const auto helper=Helper(dir,pid);
     if(!CopyFileW(self.c_str(),helper.c_str(),TRUE))return false;
     File parent(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,TRUE,pid));
@@ -190,8 +201,10 @@ inline bool StartHelper(const Release& release){
     if(!size||!InitializeProcThreadAttributeList(attributes,1,0,&size)){DeleteFileW(helper.c_str());return false;}
     STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);si.lpAttributeList=attributes;PROCESS_INFORMATION pi{};
     std::wstring cmd=L"\""+helper+L"\" --apply-desktop-update "+std::to_wstring(pid)+L" "+
-        std::to_wstring(reinterpret_cast<UINT_PTR>(parent.h))+L" "+Wide(release.digest)+L" "+std::to_wstring(release.bytes);
-    const bool ok=UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,&parent.h,sizeof(parent.h),nullptr,nullptr)&&
+        std::to_wstring(reinterpret_cast<UINT_PTR>(parent.h))+L" "+Wide(release.digest)+L" "+std::to_wstring(release.bytes)+L" "+
+        std::to_wstring(reinterpret_cast<UINT_PTR>(gate.h));
+    HANDLE inherited[]={parent.h,gate.h};
+    const bool ok=UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherited,sizeof(inherited),nullptr,nullptr)&&
         CreateProcessW(helper.c_str(),cmd.data(),nullptr,nullptr,TRUE,EXTENDED_STARTUPINFO_PRESENT,nullptr,dir.c_str(),&si.StartupInfo,&pi);
     DeleteProcThreadAttributeList(attributes);
     if(ok){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}else DeleteFileW(helper.c_str());
