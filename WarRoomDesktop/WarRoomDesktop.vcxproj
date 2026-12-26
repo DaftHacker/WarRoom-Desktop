@@ -95,6 +95,8 @@
     <ClInclude Include="src\SingleInstance.h" />
     <ClInclude Include="src\NativeTitleBar.h" />
     <ClInclude Include="src\NativeResizeZones.h" />
+    <ClInclude Include="src\DesktopDownloads.h" />
+    <ClInclude Include="src\DesktopDownloadPanelScript.h" />
     <Image Include="src\warroom.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

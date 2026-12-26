@@ -29,6 +29,8 @@
     <ClInclude Include="src\SingleInstance.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\NativeTitleBar.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\NativeResizeZones.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\DesktopDownloads.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\DesktopDownloadPanelScript.h"><Filter>Source Files</Filter></ClInclude>
     <ResourceCompile Include="src\warroom.rc"><Filter>Source Files</Filter></ResourceCompile>
     <Image Include="src\warroom.ico"><Filter>Source Files</Filter></Image>
   </ItemGroup>

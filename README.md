@@ -346,3 +346,7 @@ upgrade from one published version to a newer one with backend both running
 and stopped, checking that the app restarts and the original INI and profiles
 are preserved. Also verify a failed download, declined update and unwritable
 installation path leave the original executable intact.
+
+### Themed regular downloads
+
+The primary local WarRoom WebView tracks normal downloads with WebView2's existing transfer engine and default file destination. A host-injected, origin-checked panel uses the WarRoom theme, shows recent download progress and completion, supports cancel and reveals completed files in Explorer. All downloads opens WebView2's native history and any recovery controls. The native flyout stays enabled if the local panel is unavailable or the transfer list is full; its top-right margin reserves the HTML caption area (including DPI and zoom). Browser-pane agent download restrictions are unchanged. Native build and actual Windows download verification are separate from JS contract tests.

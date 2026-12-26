@@ -10,6 +10,7 @@
 #include "NativeTitleBar.h"
 #include "NativeResizeZones.h"
 #include "DesktopUpdater.h"
+#include "DesktopDownloads.h"
 #include "SingleInstance.h"
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -470,7 +471,7 @@ private:
             break;
 
         case WM_TIMER:
-            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();TickLiveDisconnect();TickDesktopUpdate();
+            if(wParam==1){browserPane_.Tick();EnsureResizeZonesAbove();TickConnection();TickStartupReveal();TickLiveDisconnect();TickDesktopUpdate();downloads_.Tick();
                 if(placementDirty_&&GetTickCount64()>=placementSaveAt_)SavePlacement();return 0;}
             if(wParam==2){if(startupPlaceholder_&&!IsIconic(hwnd_)){RECT client{};GetClientRect(hwnd_,&client);const RECT area=StartupSpinnerArea(client);InvalidateRect(presentationCover_?presentationCover_:hwnd_,&area,FALSE);}return 0;}
             break;
@@ -527,6 +528,7 @@ private:
             KillTimer(hwnd_,1);KillTimer(hwnd_,2);
             RemovePresentationCover();
             browserPane_.Shutdown();
+            downloads_.Shutdown();
             resizeZones_.Shutdown();
             if (webViewController_)
             {
@@ -1131,6 +1133,7 @@ private:
                     const std::wstring message(value);CoTaskMemFree(value);
                     if(HandleDesktopUpdate(messageOrigin,message))return S_OK;
                     if(HandleDesktopMicrophonePermission(messageOrigin,message))return S_OK;
+                    if(trusted&&CurrentChatSource()==messageOrigin&&downloads_.Message(message))return S_OK;
                     // Only the legacy native-caption fallback may reveal
                     // from a probe. Trusted HTML chrome waits for ready.
                     if(localPage&&!offlineResourceReady_&&message==L"WR_DESKTOP_CHROME/1\tprobe")SetStartupPlaceholder(false);
@@ -1204,6 +1207,7 @@ private:
                 [this](ICoreWebView2*,ICoreWebView2ContentLoadingEventArgs* args)->HRESULT
                 {
                     UINT64 id=0;args->get_NavigationId(&id);
+                    downloads_.ResetPage(); // actual navigation commit, not an attachment link that becomes a download
                     if(refreshNavigation_&&id==refreshNavigation_)refreshCommitted_=true;
                     return S_OK;
                 }).Get(),&registration);
@@ -1265,7 +1269,7 @@ private:
                     }
                     if(!webUiNavigation_||id!=webUiNavigation_)return S_OK;
                     webUiNavigation_=0;
-                    if(success){waitingForBackend_=false;waitingPageShown_=false;reconnectPolicy_.NavigationSucceeded();CompleteStartupDocument();return S_OK;}
+                    if(success){waitingForBackend_=false;waitingPageShown_=false;reconnectPolicy_.NavigationSucceeded();CompleteStartupDocument();downloads_.Inject(native_browser::Origin(startUrl_));return S_OK;}
                     COREWEBVIEW2_WEB_ERROR_STATUS error{};
                     args->get_WebErrorStatus(&error);
                     if(error==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED)return S_OK;
@@ -1620,6 +1624,11 @@ private:
             return;
         }
 
+        downloads_.Install(webView_.Get(),[this](){
+            const auto origin=native_browser::Origin(startUrl_);
+            return localBackend_&&!waitingForBackend_&&native_browser::LocalOrigin(origin)&&
+                   native_browser::Origin(CurrentChatSource())==origin;
+        });
         ComPtr<ICoreWebView2Settings> settings;
         if (SUCCEEDED(webView_->get_Settings(&settings)) && settings)
         {
@@ -1638,6 +1647,9 @@ private:
             ComPtr<ICoreWebView2Controller2> colorController;
             if(SUCCEEDED(webViewController_.As(&colorController))&&colorController)
                 {const auto bg=titleBar_.FrameBackground();colorController->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,GetRValue(bg),GetGValue(bg),GetBValue(bg)});}
+            EventRegistrationToken zoomChanged{};
+            webViewController_->add_ZoomFactorChanged(Callback<ICoreWebView2ZoomFactorChangedEventHandler>(
+                [this](ICoreWebView2Controller*,IUnknown*)->HRESULT {ResizeWebView();return S_OK;}).Get(),&zoomChanged);
             EventRegistrationToken accelerator{};
             webViewController_->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
                 [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT
@@ -1728,6 +1740,8 @@ private:
                 bounds.right=std::max(bounds.left,bounds.right-side);
                 bounds.bottom=std::max(bounds.top,bounds.bottom-edge);
             }
+            double zoom=1.0;webViewController_->get_ZoomFactor(&zoom);
+            downloads_.Layout(GetDpiForWindow(hwnd_),zoom,htmlChromeReady_,fullscreen_);
             webViewController_->put_Bounds(bounds);
             browserPane_.SetContentBounds(bounds);
         }
@@ -1811,6 +1825,7 @@ private:
     desktop_resize::Zones resizeZones_;
     desktop_title::Bar titleBar_;
     native_browser::Pane browserPane_;
+    desktop_downloads::Panel downloads_;
     ComPtr<ICoreWebView2Environment> webViewEnvironment_;
     ComPtr<ICoreWebView2Controller> webViewController_;
     ComPtr<ICoreWebView2> webView_;

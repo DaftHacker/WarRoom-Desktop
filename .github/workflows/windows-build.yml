@@ -32,6 +32,7 @@ jobs:
           node tests/desktop_update_offline_test.js
           node tests/desktop_microphone_permission_test.js
           node tests/desktop_single_instance_test.js
+          node tests/desktop_download_panel_test.js
   build:
     needs: policy
     runs-on: windows-2022
