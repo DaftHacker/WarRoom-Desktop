@@ -6,6 +6,7 @@ const root=path.resolve(__dirname,'..');
 const source=fs.readFileSync(path.join(root,'WarRoomDesktop/src/DesktopDownloadPanelScript.h'),'utf8');
 const main=fs.readFileSync(path.join(root,'WarRoomDesktop/src/main.cpp'),'utf8');
 const native=fs.readFileSync(path.join(root,'WarRoomDesktop/src/DesktopDownloads.h'),'utf8');
+assert.doesNotMatch(source,/[^\x00-\x7f]/,'Native script must be ASCII source; use JavaScript Unicode escapes');
 const body=source.match(/LR"WRDL\(([\s\S]*?)\)WRDL"/)[1];
 const script='(() => { const expectedOrigin="http://127.0.0.1:7860"'+body;
 function fixture(origin='http://127.0.0.1:7860',iframe=false,hasBell=true){
@@ -36,6 +37,7 @@ for(const config of [['https://elsewhere.invalid',false,true],['http://127.0.0.1
 }
 const x=fixture();assert.deepEqual(x.posted,['WR_DESKTOP_DOWNLOAD/1\tready']);
 assert.equal(x.panel.hidden,true);assert.equal(x.toggle.hidden,true);
+assert.equal(x.toggle.textContent,'\u2193');
 const item={id:'1',name:'<img onerror=alert(1)>.md',state:'downloading',received:512,total:1024};
 x.send([item],true);
 assert.equal(x.panel.hidden,false);assert.equal(x.toggle.hidden,false);
@@ -44,6 +46,7 @@ const cancel=x.find('Cancel');cancel.click(false);assert.equal(x.posted.length,1
 cancel.click();assert.equal(x.posted.at(-1),'WR_DESKTOP_DOWNLOAD/1\tcancel\t1');
 x.send([{...item,state:'completed',received:1024}]);
 assert.equal(cancel.hidden,true);
+assert.ok(x.find('Complete \u00b7 1.0 KB'));
 const folder=x.find('Show in folder');assert.equal(folder.hidden,false);folder.click();
 assert.equal(x.posted.at(-1),'WR_DESKTOP_DOWNLOAD/1\tfolder\t1');
 x.find('×').click();assert.equal(x.panel.hidden,true);

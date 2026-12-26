@@ -38,7 +38,7 @@ namespace desktop_downloads
   const title=make('h3','wr-dl-heading','Downloads');
   const actions=make('div','wr-dl-actions');
   function button(label,handler){const b=make('button',null,label);b.type='button';b.addEventListener('click',event=>{if(event.isTrusted)handler();});return b;}
-  const toggle=make('button','sidebar-settings-button','↓');
+  const toggle=make('button','sidebar-settings-button','\u2193');
   toggle.id='wr-desktop-download-toggle';toggle.type='button';toggle.title='Downloads';
   toggle.setAttribute('aria-label','Downloads');toggle.setAttribute('aria-controls',panel.id);
   toggle.setAttribute('aria-expanded','false');toggle.hidden=true;
@@ -46,7 +46,7 @@ namespace desktop_downloads
   toggle.addEventListener('click',event=>{if(event.isTrusted)show(panel.hidden);});
   bell.parentElement.insertBefore(toggle,bell);
   const more=button('All downloads',()=>{show(false);send('more');});
-  const close=button('×',()=>show(false));close.setAttribute('aria-label','Close downloads');
+  const close=button('\u00d7',()=>show(false));close.setAttribute('aria-label','Close downloads');
   actions.append(more,close);header.append(title,actions);panel.append(header);
   const list=make('div');list.setAttribute('aria-live','polite');
   panel.append(list);document.body.append(panel);
@@ -78,8 +78,8 @@ namespace desktop_downloads
       row.progress.hidden=item.state!=='downloading';
       if(item.total>0)row.progress.value=Math.min(1,Math.max(0,item.received/item.total));
       else row.progress.removeAttribute('value');
-      const status=item.state==='completed'?'Complete · '+bytes(item.received):
-        item.state==='interrupted'?'Interrupted · open All downloads for details':
+      const status=item.state==='completed'?'Complete \u00b7 '+bytes(item.received):
+        item.state==='interrupted'?'Interrupted \u00b7 open All downloads for details':
         bytes(item.received)+(item.total>0?' / '+bytes(item.total):'');
       if(row.status.textContent!==status)row.status.textContent=status;
       row.cancel.hidden=item.state!=='downloading';row.folder.hidden=item.state!=='completed';
