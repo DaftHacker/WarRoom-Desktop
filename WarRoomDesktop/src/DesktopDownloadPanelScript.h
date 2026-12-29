@@ -10,7 +10,8 @@ namespace desktop_downloads
   const send=(action,id='')=>bridge.postMessage(prefix+'\t'+action+(id?'\t'+id:''));
   if (document.getElementById('wr-desktop-download-panel')) { send('ready'); return; }
   const bell=document.getElementById('notification-bell');
-  if (!document.getElementById('app-shell') || !bell?.parentElement) return;
+  const toggle=document.getElementById('notification-downloads');
+  if (!document.getElementById('app-shell') || !bell || !toggle) return;
   const make=(tag,cls,text)=>{
     const node=document.createElement(tag);
     if(cls)node.className=cls;
@@ -20,7 +21,7 @@ namespace desktop_downloads
   const style=make('style');
   style.textContent=
     '#wr-desktop-download-panel{position:fixed;z-index:9100;top:calc(var(--desktop-chrome-height,0px) + 12px);right:16px;width:min(400px,calc(100vw - 32px));max-height:calc(100dvh - var(--desktop-chrome-height,0px) - 24px);overflow:auto;background:var(--panel,#101a2a);color:var(--text,#e4edf8);border:1px solid var(--line,#354760);border-radius:12px;box-shadow:0 12px 30px #0006;padding:12px;font:inherit;box-sizing:border-box;}' +
-    '#wr-desktop-download-panel[hidden],#wr-desktop-download-toggle[hidden],#wr-desktop-download-panel [hidden]{display:none!important}' +
+    '#wr-desktop-download-panel[hidden],#wr-desktop-download-panel [hidden]{display:none!important}' +
     '#wr-desktop-download-panel .wr-dl-header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}' +
     '#wr-desktop-download-panel .wr-dl-heading{font-size:15px;font-weight:700;margin:0;color:var(--text,#e4edf8)}' +
     '#wr-desktop-download-panel .wr-dl-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}' +
@@ -38,19 +39,27 @@ namespace desktop_downloads
   const title=make('h3','wr-dl-heading','Downloads');
   const actions=make('div','wr-dl-actions');
   function button(label,handler){const b=make('button',null,label);b.type='button';b.addEventListener('click',event=>{if(event.isTrusted)handler();});return b;}
-  const toggle=make('button','sidebar-settings-button','\u2193');
-  toggle.id='wr-desktop-download-toggle';toggle.type='button';toggle.title='Downloads';
-  toggle.setAttribute('aria-label','Downloads');toggle.setAttribute('aria-controls',panel.id);
-  toggle.setAttribute('aria-expanded','false');toggle.hidden=true;
-  function show(open){panel.hidden=!open;toggle.setAttribute('aria-expanded',String(open));}
-  toggle.addEventListener('click',event=>{if(event.isTrusted)show(panel.hidden);});
-  bell.parentElement.insertBefore(toggle,bell);
-  const more=button('All downloads',()=>{show(false);send('more');});
-  const close=button('\u00d7',()=>show(false));close.setAttribute('aria-label','Close downloads');
+  toggle.setAttribute('aria-controls',panel.id);
+  toggle.setAttribute('aria-expanded','false');
+  function show(open,focus=false){
+    panel.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
+    if(focus){if(open)close.focus();else bell.focus();}
+  }
+  // Capture the actual trusted click before legacy WarRoom pages can route it
+  // to model downloads. The existing Notification header is the only launcher.
+  toggle.addEventListener('click',event=>{
+    if(!event.isTrusted)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    if(typeof window.openNotificationCenter==='function')window.openNotificationCenter(false);
+    show(true,true);
+  },true);
+  const more=button('All downloads',()=>{show(false,true);send('more');});
+  const close=button('\u00d7',()=>show(false,true));close.setAttribute('aria-label','Close downloads');
   actions.append(more,close);header.append(title,actions);panel.append(header);
   const list=make('div');list.setAttribute('aria-live','polite');
-  panel.append(list);document.body.append(panel);
-  panel.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();show(false);toggle.focus();}});
+  const empty=make('p','wr-dl-status','No downloads recorded in this WarRoom session. All downloads opens browser history.');
+  list.append(empty);panel.append(list);document.body.append(panel);
+  panel.addEventListener('keydown',event=>{if(event.key==='Escape'){event.stopPropagation();show(false,true);}});
   const rows=new Map();
   const bytes=n=>{
     if(!Number.isFinite(n)||n<0)return '';
@@ -74,7 +83,7 @@ namespace desktop_downloads
         controls.append(cancel,folder);root.append(name,status,progress,controls);list.prepend(root);
         row={root,name,status,progress,cancel,folder};rows.set(item.id,row);
       }
-      row.name.textContent=item.name.slice(0,200);
+      const name=item.name.slice(0,200);if(row.name.textContent!==name)row.name.textContent=name;
       row.progress.hidden=item.state!=='downloading';
       if(item.total>0)row.progress.value=Math.min(1,Math.max(0,item.received/item.total));
       else row.progress.removeAttribute('value');
@@ -84,7 +93,16 @@ namespace desktop_downloads
       if(row.status.textContent!==status)row.status.textContent=status;
       row.cancel.hidden=item.state!=='downloading';row.folder.hidden=item.state!=='completed';
     }
-    toggle.hidden=!valid.length;
+    empty.hidden=valid.length>0;
+    if(typeof window.updateDesktopDownloadShortcut==='function')window.updateDesktopDownloadShortcut(valid);
+    else{
+      // Older WebUI builds still get a correct native-only count.
+      const active=valid.filter(item=>item.state==='downloading');
+      const indicator=document.getElementById('notification-downloads-progress');
+      if(indicator){indicator.hidden=!active.length;indicator.textContent=active.length?active.length+' active':'';}
+      const description='Open downloads'+(active.length?' - '+active.length+' active':'');
+      toggle.title=description;toggle.setAttribute('aria-label',description);
+    }
     if(open&&valid.length)show(true);
   }
   bridge.addEventListener('message',event=>{
